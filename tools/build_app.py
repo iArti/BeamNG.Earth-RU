@@ -151,6 +151,9 @@ def pyinstaller(work, ico, onefile, ver=None, boot=None):
            "--hidden-import", "certifi", "--collect-data", "certifi",   # CA bundle fallback (launcher.ensure_ca_certs)
            "--hidden-import", "truststore",     # Windows: the native certificate store (netfetch.windows_ssl_context, PR #371)
            "--add-data", f"{os.path.join(ROOT, 'mod', 'beamng_earth')}{SEP}mod/beamng_earth",
+           # (the mod's DDS textures' lossless sources: modtextures.py makes the DDS at install)
+           "--add-data", f"{os.path.join(ROOT, 'mod', 'texture_sources')}{SEP}mod/texture_sources",
+           "--hidden-import", "modtextures",
            "--add-data", f"{os.path.join(ROOT, 'VERSION')}{SEP}.",
            "--add-data", f"{os.path.join(ROOT, 'LICENSE')}{SEP}.",
            "--add-data", f"{os.path.join(ROOT, 'CREDITS.md')}{SEP}.",
@@ -173,6 +176,7 @@ def pyinstaller(work, ico, onefile, ver=None, boot=None):
            "--add-data", f"{os.path.join(server, 'usgs3dep_index.json.gz')}{SEP}.",     # (roadz.LIDAR_INDEX_PATH)
            # the highway signs' lettering metrics and US state outlines (exitsigns.GLYPHS, signstates.DATA)
            "--add-data", f"{os.path.join(server, 'sign_glyphs.json')}{SEP}.",
+           "--add-data", f"{os.path.join(server, 'search_categories.json')}{SEP}.",     # (geocode.CATEGORIES)
            "--add-data", f"{os.path.join(server, 'sign_states.geojson')}{SEP}.",
            # server/data/ (billboardsource.PATH: the mapped billboards; missing from 1.8.0's exe, a warning per worker)
            "--add-data", f"{os.path.join(server, 'data')}{SEP}data",

@@ -62,9 +62,11 @@ You can help support development by reporting [issues](https://github.com/TecnaG
 - Buildings from Overture / OpenStreetMap with regional styles (US siding and brick, Alpine chalets, Nordic
   wood, Mediterranean stucco, East Asian and Latin American looks), real heights, roofs, windows, shopfronts,
   porches, churches with steeples, glass towers. Roof shapes mapped on building parts are kept and sloped along their
-  mapped direction (tower crowns, One World Trade Center's tapering corners), also on the far skyline. Buildings show
-  out to about 3 miles: simpler versions past 1 mile, and a light skyline beyond that; bridges show out to about 3
-  miles too.
+  mapped direction (tower crowns, One World Trade Center's tapering corners), also on the far skyline. The colours
+  mapped in OpenStreetMap (building and roof colours) are used where Overture has none, and pre-war towers are built
+  in masonry from their mapped construction years. Buildings show
+  out to about 3 miles: simpler versions past 1 mile, and a light skyline beyond that; the tallest towers (200 ft and
+  up) go on to about 12 miles (22 at Far, the horizon at Max); bridges show out to about 3 miles too.
 - Roads painted into the ground itself (no floating road surface), with lane markings, sidewalks and curbs, curb ramps, storm drains, cobblestone streets,
   traffic islands, roundabouts (a granite truck apron and a planted, raised island, curbs round the ring into the entries,
   give-way lines at every entry, splitter islands where the map has a refuge), rural motorways with shoulders and toll booths; the ground graded under them, with
@@ -197,8 +199,8 @@ You can help support development by reporting [issues](https://github.com/TecnaG
 - Rooftops everywhere: a mechanical penthouse on towers, a stair / lift bulkhead on mid-rise blocks, and rooftop
   air-conditioning units spread by roof size on shops, offices and warehouses, each kept inside the roof's outline.
 - Measured roofs from national LoD2 building models: each building's roof shape (flat, gabled, hipped, half-hipped,
-  mansard, pyramidal, ...), height and roof rise fill what the map does not say, in Germany (the states' models) and,
-  once their data is published, Switzerland and Liechtenstein (swissBUILDINGS3D), Estonia and Vienna. Where a model
+  mansard, pyramidal, ...), height and roof rise fill what the map does not say, in Germany (the states' models),
+  Switzerland and Liechtenstein (swissBUILDINGS3D), Estonia and Vienna. Where a model
   has no roof type, the shape is read from its roof faces when the data is built. A small file per ~25 km, fetched
   once per area; `BNE_LOD2_ROOFS=off` turns it off.
   `BNE_GRADE_GUARD=on` (off by default) adds a last pass over a cell's road plans: roads that meet at a node get one height
@@ -241,6 +243,12 @@ You can help support development by reporting [issues](https://github.com/TecnaG
   ground, the distant land) is kept on disk, up to 2 GB (the oldest go first; the environment variable
   `BNE_REVISIT_MB` sets the size, `BNE_REVISIT=off` turns it off). It is kept across app updates unless the
   update changes how that part of the world is built.
+- Experimental, off by default (`BNE_STALE_REVISIT=on` turns it on): after an app update, a place you've been to is
+  shown as it was last built (its ground, roads, sidewalks, street furniture, trees and signs, all of that one version
+  together) while the new version is built in the background, then swapped in: the ground and road surfaces that
+  changed are prepared out of sight and switched in one frame with the car held for a moment, and only the parts the
+  update changed are loaded again. Versions older than 30 days are not used (`BNE_STALE_DAYS`); never in BeamMP
+  sessions.
 - **AI support**: the mod builds BeamNG's road graph (the AI's map) from the real roads around you, with
   lanes, one-way streets, speed limits (mapped, or the country's defaults), the country's driving side and
   road rules, and traffic signals at real junctions. The stock AI, traffic, police and the AI modes in the
@@ -267,7 +275,10 @@ You can help support development by reporting [issues](https://github.com/TecnaG
 - A level select with famous places and a **Random location** button (it starts you on a road).
 - World map (**M**): pan and zoom the globe, satellite or street map (EOX) with a roads & labels overlay,
   borders and place names (the **Layers** button), search for landmarks and places as you type and streets and
-  addresses on Enter, in any language, or ask for "highest bridge in Switzerland", teleport anywhere. Works with a controller,
+  addresses on Enter, in any language, or ask for "highest bridge in Switzerland", teleport anywhere. Kinds of places
+  work too: "race track", "rally", "off-road", "peak", "forest", "beach" ... (plurals, typos, "near <place>") list
+  real places near you and famous ones worldwide, with their distance and country; the category buttons under the
+  search box do the same in one click. Ctrl+V pastes into the search and the other text boxes. Works with a controller,
   laid out like the stock map. Layers > **Highways** (off by default) draws the US Interstates and US routes with their
   shields while zoomed out, so you can see which highways a GPS route takes (closer in, Roads & labels shows every road).
 - **3D map** (experimental): a Google Earth style view in the game itself. Fly up from your car to see the whole
@@ -275,7 +286,7 @@ You can help support development by reporting [issues](https://github.com/TecnaG
   needle turns with the view. The map key opens the 2D or 3D map, whichever you used last, and each has a button for
   the other. Any camera more than about 150 miles up sees the Earth as a globe too.
 - **Altitude** HUD app (hidden by default; add it from the apps menu, under BeamNG.Earth): height above sea level and
-  above the ground, and how fast you climb or fall.
+  above the ground, and how fast you climb or fall, in the game's units (feet or metres).
 - GPS routes to any destination (OSRM on OpenStreetMap), with the stock route arrows on the road and the route
   on the game's minimap (bottom left), which shows the roads around you. The first 20 km (12 miles) of the
   route's map data and elevation download ahead while you drive, with a progress bar on the map (Settings >
@@ -342,7 +353,7 @@ You can help support development by reporting [issues](https://github.com/TecnaG
     small bumps and road edges; from the next start of BeamNG.Earth.
   - **Tree density** (Lowest to Extreme) and **Tree draw distance** (about 0.5 to 1.7 miles; 0.8 miles at Normal).
   - **Building draw distance**: the simple far buildings, the skyline and far bridges (Near to Max, twice Normal's 1
-    and 3 miles).
+    and 3 miles), and the tallest towers past them (none at Near, 12 miles at Normal, 22 at Far, the horizon at Max).
   - **Object detail**: how far out objects keep their detailed models (Game setting = the game's Mesh Quality).
   - **Distant traffic lights**: moving headlights and taillights on distant roads (needs Roads and nighttime).
     **Distant lights without traffic** keeps them on even when game traffic is off; otherwise they follow traffic.
@@ -351,13 +362,12 @@ You can help support development by reporting [issues](https://github.com/TecnaG
     **Distant traffic quality** offers Low, Medium and High populations; lower levels reduce resource use.
     Off-screen motion updates less often. See [the implementation guide](docs/DISTANT_TRAFFIC.md) for bounds.
   - **Grass and shrubs**, **Grass draw distance**, **Rocks**, **Street lamp lights**, **View distance** (the real
-    horizon or a fixed distance).
+    horizon or a fixed distance, from 1 km / 0.6 miles up).
   - **Road surface detail** (Off / Basic / Full; Off on Low, Basic on Medium, Full above): wear on the paved roads
-    from the game's own road decals, drawn with the road itself (no extra objects). Basic: tyre polish in the lanes'
-    wheel paths on busier roads, a concrete road's slab and lane joints (OpenStreetMap surface=concrete) and a grassy
+    from the game's own road decals, drawn with the road itself (no extra objects). Basic: a concrete road's slab and lane joints (OpenStreetMap surface=concrete) and a grassy
     asphalt edge on rural roads through grass, crops or woods (the land cover beside them). Full
-    also sealed and alligator cracks, crack lines, repair patches, potholes on poor roads (OpenStreetMap smoothness
-    where mapped), manhole covers on town streets, oil spots in parking lots and, in the autumn, fallen leaves
+    also crack lines, repair patches, potholes on poor roads (OpenStreetMap smoothness
+    where mapped), oil spots in parking lots and, in the autumn, fallen leaves
     along the edges where trees stand beside the road.
   - What loads around you reaches the same distance in every direction (a circle; before it was a square, whose
     corners reached about 40 % farther).
@@ -402,6 +412,7 @@ You can help support development by reporting [issues](https://github.com/TecnaG
 - The **mod** (`mod/beamng_earth/`) loads the tiles as meshes, keeps an invisible physics terrain
   under the car, moves the world origin as you drive (floating origin), and blends level-of-detail
   changes so nothing pops.
+- The project's CDN, data builds and backend services, and how to run your own: [docs/HOSTING.md](docs/HOSTING.md).
 - Design and measurements: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md),
   [docs/V1_4_SPEC.md](docs/V1_4_SPEC.md), research notes in [docs/research/](docs/research/).
 
@@ -418,8 +429,9 @@ connection (the map is downloaded while you play).
 2. **Run it** (with Steam running). A console window opens (like BeamMP's launcher); it copies the mod into the
    game, starts the world server and starts BeamNG.drive. Closing the game stops the server.
    - **Linux, native game:** started with the engine patches (`tools/gcpatch`: grass kept across block moves,
-     steady game speed (dtsmooth: no catch-up burst after a hitch), texkeep opt-in for testing) already applied, no
-     Steam launch options needed.
+     steady game speed (dtsmooth: no catch-up burst after a hitch), shorter ground block swaps (terfast), lighter
+     frames after a swap (texkeep: unchanged ground textures kept)) already applied, no Steam launch options needed.
+     On Windows the launcher applies dtsmooth and terfast to the running game.
    - **Linux, Windows build under Proton:** the AppImage sees the Proton setting and starts that build through
      Steam (the server runs natively). The `.exe` also works inside the game's Proton prefix (for example with
      protontricks' launcher).
@@ -545,7 +557,9 @@ BeamNG.Earth runs on [BeamMP](https://beammp.com/) servers (in testing): drive t
 Leaving a server turns BeamNG.Earth back on (joining one switches your other mods off).
 
 You are sent to where the others are. Cars show in the right place in everyone's world; other players show on the
-world map (**M**) as green arrows; players far away (another country) are hidden until you meet. Crash damage: a crash
+world map (**M**) as green arrows; players far away (another country) are hidden until you meet. A far player's car
+isn't even loaded on your computer until it comes within about 15 miles (then it appears with its latest parts and
+paint, by BeamMP's own spawn queue settings), so far players spawning or changing cars don't freeze your game. Crash damage: a crash
 you watch keeps the damage your own game worked out; a car that crashed out of your sight takes on its owner's damage
 (broken parts and dents) once it comes within about 0.6 miles.
 

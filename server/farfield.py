@@ -1127,6 +1127,23 @@ def material_json(palette_vfs):
     }}
 
 
+def palette_fallback_rgb(grid, px=64):
+    """Render the palette colors (height tint, slope, water, shore) from an elevation grid into an RGB texture."""
+    if grid is None:
+        return np.full((px, px, 3), [99, 89, 69], dtype=np.uint8)
+    im = Image.fromarray(np.asarray(grid, np.float32))
+    elev = np.asarray(im.resize((px, px), Image.BILINEAR), np.float32)
+    gy, gx = np.gradient(elev)
+    slope_t = np.clip(dnp.hypot(gx, gy) / 1.0, 0.0, 1.0)
+    water = (elev <= 0.5) & (slope_t < 0.02)
+    uu = np.where(water, WATER_U, u_from_elev(elev))
+    vv = np.clip(0.5 - 0.47 * slope_t, 0.0, 1.0)
+    pal = np.asarray(palette_image(), np.uint8)
+    iu = np.clip(np.int32(uu * (PALETTE_W - 1) + 0.5), 0, PALETTE_W - 1)
+    iv = np.clip(np.int32(vv * (PALETTE_H - 1) + 0.5), 0, PALETTE_H - 1)
+    return pal[iv, iu]
+
+
 def write_mod_assets(mod_dir):
     """Write the palette and the material file into the mod (mod/beamng_earth). The level
     loader picks up every main.materials.json under the level folder."""
@@ -1134,9 +1151,11 @@ def write_mod_assets(mod_dir):
     os.makedirs(d, exist_ok=True)
     import sys
     sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "tools"))
-    import mod_textures_dds as mt         # (a dev tool's step: BC7 needs the PyPI encoder etcpak, see that file)
-    with open(os.path.join(d, MOD_PALETTE), "wb") as f:
-        f.write(mt.encode_dds(np.asarray(palette_image()), "color", mt.DXGI_BC7))
+    import mod_textures_dds as mt         # (a dev tool's step: the DDS is made at install from its source)
+    png = os.path.join(d, MOD_PALETTE[:-4] + ".png")
+    palette_image().save(png)
+    if os.path.abspath(mod_dir) == os.path.abspath(mt.MOD):
+        mt.convert([png], quiet=True)     # (mod/texture_sources: the source and its manifest entry; the PNG removed)
     vfs = "/" + "/".join(MOD_SHAPES) + "/" + MOD_PALETTE
     with open(os.path.join(d, "main.materials.json"), "w") as f:
         json.dump(material_json(vfs), f, indent=2)

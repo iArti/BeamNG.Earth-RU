@@ -6,6 +6,7 @@ mod devctx;
 mod reach;
 mod devraster;
 mod roofs;
+mod domes;
 mod roofphoto;
 mod gravity;
 mod polyproject;
@@ -16,6 +17,7 @@ mod carriageway_solver;
 mod carriageways;
 mod spaceclouds;
 mod cdaez;
+mod texdds;
 mod clearance;
 mod f32z;
 mod blockstore;
@@ -81,6 +83,7 @@ mod pmtiles;
 mod underdeck;
 mod deckground;
 mod railseam;
+mod stageshare;
 mod classgrid;
 mod frontage;
 mod furnstations;
@@ -98,13 +101,18 @@ mod corridor;
 mod approach;
 mod junctions;
 mod wallsindex;
+mod roadwalls;
 mod mappedlamps;
 mod vegclumps;
 mod roadwear;
 mod roadtone;
 mod railbeds;
 mod osmtagshards;
+mod buildyears;
+mod buildcolours;
 mod gradebins;
+mod par;
+mod bc1fast;
 mod l0roads;
 mod groundphoto;
 mod layerfold;
@@ -116,6 +124,9 @@ mod tilecuts;
 mod bldclear;
 mod bnwt;
 mod aerialcov;
+mod decisions;
+mod paintlist;
+mod nearcross;
 
 use std::cell::Cell;
 use numpy::{PyArray1, PyArray2, PyReadonlyArray1, PyReadonlyArray2, PyReadonlyArray3, IntoPyArray};
@@ -694,38 +705,38 @@ fn first_use<'py>(py: Python<'py>, tris: PyReadonlyArray2<'py, i64>, nverts: usi
 
 /// railways._blocked: which points (xy (k, 2), bed heights z (k,)) lie on a crossing road at grade: per road (its
 /// centre line pts (n, 3) [x, y, z] one road after another, starts (C + 1,)) the point's nearest segment (the first of
-/// equals) nearer than reach (C,) with the road's height at that segment's start within dz of z. numpy's float64
-/// arithmetic of the Python it replaces.
+/// equals) nearer than reach (C,) with the road's height at that segment's start within dz of z (nearcross.rs: the
+/// segments near each point from a grid). numpy's float64 arithmetic of the Python it replaced.
 #[pyfunction]
 fn near_crossers(py: Python<'_>, xy: PyReadonlyArray2<f64>, z: PyReadonlyArray1<f64>, pts: PyReadonlyArray2<f64>,
-                 starts: PyReadonlyArray1<i64>, reach: PyReadonlyArray1<f64>, dz: f64) -> Vec<bool> {
+                 starts: PyReadonlyArray1<i64>, reach: PyReadonlyArray1<f64>, dz: f64) -> PyResult<Vec<bool>> {
     let (p, z, d, st, r) = (xy.as_array(), z.as_array(), pts.as_array(), starts.as_array(), reach.as_array());
-    let k = p.nrows();
+    let (k, n) = (p.nrows(), d.nrows());
     let nc = st.len().saturating_sub(1);
-    py.detach(|| {
-        let mut out = vec![false; k];
-        for c in 0..nc {
-            let (j0, j1) = (st[c] as usize, st[c + 1] as usize);
-            if j1 < j0 + 2 { continue; }
-            let segs: Vec<[f64; 5]> = (j0..j1 - 1).map(|j| {
-                let (ax, ay) = (d[[j, 0]], d[[j, 1]]);
-                let (bx, by) = (d[[j + 1, 0]] - ax, d[[j + 1, 1]] - ay);
-                [ax, ay, bx, by, (bx * bx + by * by).max(1e-12)]
-            }).collect();
-            for i in 0..k {
-                if out[i] { continue; }
-                let (px, py_) = (p[[i, 0]], p[[i, 1]]);
-                let (mut best, mut bj) = (f64::INFINITY, usize::MAX);
-                for (n, g) in segs.iter().enumerate() {
-                    let t = (((px - g[0]) * g[2] + (py_ - g[1]) * g[3]) / g[4]).clamp(0.0, 1.0);
-                    let dd = (px - (g[0] + t * g[2])).dhypot(py_ - (g[1] + t * g[3]));
-                    if dd < best || bj == usize::MAX { best = dd; bj = n; }
-                }
-                if bj != usize::MAX && best < r[c] && (z[i] - d[[j0 + bj, 2]]).abs() < dz { out[i] = true; }
-            }
-        }
-        out
-    })
+    if p.ncols() < 2 || d.ncols() < 3 || z.len() != k || r.len() < nc
+        || st.iter().any(|&v| v < 0 || v as usize > n) || (1..st.len()).any(|i| st[i] < st[i - 1]) {
+        return Err(pyo3::exceptions::PyValueError::new_err(
+            "near_crossers: xy (k, 2), z (k,), pts (n, 3), starts rising within pts, reach (C,)"));
+    }
+    let pv: Vec<[f64; 2]> = (0..k).map(|i| [p[[i, 0]], p[[i, 1]]]).collect();
+    let zv: Vec<f64> = z.iter().copied().collect();
+    let dv: Vec<[f64; 3]> = (0..n).map(|j| [d[[j, 0]], d[[j, 1]], d[[j, 2]]]).collect();
+    let sv: Vec<usize> = st.iter().map(|&v| v as usize).collect();
+    let rv: Vec<f64> = r.iter().copied().collect();
+    Ok(py.detach(|| nearcross::near_crossers(&pv, &zv, &dv, &sv, &rv, dz)))
+}
+
+/// grading.rail_yield_pieces: mask (k,) and the points whose arc (s (k,)) is within reach of a masked point's
+/// (nearcross::grow_along).
+#[pyfunction]
+fn grow_along(s: PyReadonlyArray1<f64>, mask: PyReadonlyArray1<bool>, reach: f64) -> PyResult<Vec<bool>> {
+    let (s, m) = (s.as_array(), mask.as_array());
+    if s.len() != m.len() {
+        return Err(pyo3::exceptions::PyValueError::new_err("grow_along: s (k,), mask (k,)"));
+    }
+    let sv: Vec<f64> = s.iter().copied().collect();
+    let mv: Vec<bool> = m.iter().copied().collect();
+    Ok(nearcross::grow_along(&sv, &mv, reach))
 }
 
 /// roads.clip_polyline: the pieces of a polyline (pts (k, D >= 2), xy first) inside the box, Liang-Barsky per segment,
@@ -1384,7 +1395,8 @@ fn bc7_encode<'py>(py: Python<'py>, img: PyReadonlyArray3<'py, u8>) -> Bound<'py
     let (nby, nbx) = ((h + 3) / 4, (w + 3) / 4);
     let mut out = vec![0u8; nby * nbx * 16];
     // block rows in bands across the cores (a 4096² base photo was 0.46 s on one, 2026-10-28)
-    let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1).min(8).min(nby.max(1));
+    // (the process's shared cap, par.rs: a thread per 2 k blocks at most)
+    let threads = par::threads_for(nby * nbx, 2048).min(nby.max(1));
     let rows_per = (nby + threads - 1) / threads.max(1);
     std::thread::scope(|sc| {
     for (bi, band) in out.chunks_mut((rows_per * nbx * 16).max(16)).enumerate() {
@@ -1590,6 +1602,23 @@ fn clearance_row_any<T: Copy + Into<f64> + numpy::Element>(
     }
     let xs: Vec<f64> = (0..k).map(|i| l[[i, 0]]).collect();
     let ys: Vec<f64> = (0..k).map(|i| l[[i, 1]]).collect();
+    let (Ok(keys), Ok(first), Ok(counts), Ok(seg_of)) = (keys.as_slice(), first.as_slice(), counts.as_slice(),
+                                                         seg_of.as_slice()) else { return (None, None) };
+    let sg = segs.as_array();
+    clearance_core(&xs, &ys, step, end_skip, reach, min_samples, q, walled,
+                   |cx, cy, dx, dy| wall_ray(keys, first, counts, seg_of, &sg, bucket, cx, cy, dx, dy, reach))
+}
+
+/// clearance_row's sections and quantiles over a centreline (xs, ys; k >= 2 points), the walls behind `ray`
+/// ((px, py, dx, dy) -> the first wall's distance within reach, or NaN).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn clearance_core<R: Fn(f64, f64, f64, f64) -> f64>(
+        xs: &[f64], ys: &[f64], step: f64, end_skip: f64, _reach: f64, min_samples: usize, q: f64, walled: f64,
+        ray: R) -> (Option<f64>, Option<f64>) {
+    let k = xs.len();
+    if k < 2 {
+        return (None, None);
+    }
     let mut s = vec![0.0f64; k];
     for i in 1..k {
         s[i] = s[i - 1] + (xs[i] - xs[i - 1]).dhypot(ys[i] - ys[i - 1]);
@@ -1600,9 +1629,6 @@ fn clearance_row_any<T: Copy + Into<f64> + numpy::Element>(
     let step = step.min((total - 2.0 * end_skip) / 2.0).max(0.5);
     let stop = total - end_skip + 1e-9;
     let count = ((stop - end_skip) / step).ceil().max(0.0) as usize;
-    let (Ok(keys), Ok(first), Ok(counts), Ok(seg_of)) = (keys.as_slice(), first.as_slice(), counts.as_slice(),
-                                                         seg_of.as_slice()) else { return (None, None) };
-    let sg = segs.as_array();
     let mut w = Vec::with_capacity(count);
     let mut rows = Vec::with_capacity(count);
     for i in 0..count {
@@ -1614,9 +1640,9 @@ fn clearance_row_any<T: Copy + Into<f64> + numpy::Element>(
             continue;
         }
         let (nx, ny) = (-ty / len, tx / len);
-        let (cx, cy) = (np_interp(dd, &s, &xs), np_interp(dd, &s, &ys));
-        let a = wall_ray(keys, first, counts, seg_of, &sg, bucket, cx, cy, nx, ny, reach);
-        let b = wall_ray(keys, first, counts, seg_of, &sg, bucket, cx, cy, -nx, -ny, reach);
+        let (cx, cy) = (np_interp(dd, &s, xs), np_interp(dd, &s, ys));
+        let a = ray(cx, cy, nx, ny);
+        let b = ray(cx, cy, -nx, -ny);
         let near = match (a.is_nan(), b.is_nan()) {
             (true, true) => f64::INFINITY,
             (true, false) => b,
@@ -1671,6 +1697,23 @@ fn measure_row_any<T: Copy + Into<f64> + numpy::Element>(
     }
     let xs: Vec<f64> = (0..k).map(|i| l[[i, 0]]).collect();
     let ys: Vec<f64> = (0..k).map(|i| l[[i, 1]]).collect();
+    let (keys, first, counts, seg_of) = (keys.as_slice().unwrap(), first.as_slice().unwrap(),
+                                         counts.as_slice().unwrap(), seg_of.as_slice().unwrap());
+    let sg = segs.as_array();
+    measure_core(&xs, &ys, step, end_skip, min_samples, walled, agree,
+                 |cx, cy, dx, dy| wall_ray(keys, first, counts, seg_of, &sg, bucket, cx, cy, dx, dy, reach))
+}
+
+/// measure_row's cross-sections, median and agreement over a centreline (xs, ys), the walls behind `ray`
+/// ((px, py, dx, dy) -> the first wall's distance within reach, or NaN).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn measure_core<R: Fn(f64, f64, f64, f64) -> f64>(
+        xs: &[f64], ys: &[f64], step: f64, end_skip: f64, min_samples: usize, walled: f64, agree: f64, ray: R)
+        -> Option<f64> {
+    let k = xs.len();
+    if k < 2 {
+        return None;
+    }
     let mut s = vec![0.0f64; k];
     for i in 1..k {
         s[i] = s[i - 1] + (xs[i] - xs[i - 1]).dhypot(ys[i] - ys[i - 1]);
@@ -1682,9 +1725,6 @@ fn measure_row_any<T: Copy + Into<f64> + numpy::Element>(
     // numpy.arange(end_skip, total - end_skip + 1e-9, step)
     let stop = total - end_skip + 1e-9;
     let count = ((stop - end_skip) / step).ceil().max(0.0) as usize;
-    let (keys, first, counts, seg_of) = (keys.as_slice().unwrap(), first.as_slice().unwrap(),
-                                         counts.as_slice().unwrap(), seg_of.as_slice().unwrap());
-    let sg = segs.as_array();
     let mut w = Vec::with_capacity(count);
     let mut n = 0usize;
     for i in 0..count {
@@ -1699,9 +1739,9 @@ fn measure_row_any<T: Copy + Into<f64> + numpy::Element>(
         }
         n += 1;
         let (nx, ny) = (-ty / len, tx / len);
-        let (cx, cy) = (np_interp(dd, &s, &xs), np_interp(dd, &s, &ys));
-        let a = wall_ray(keys, first, counts, seg_of, &sg, bucket, cx, cy, nx, ny, reach);
-        let b = wall_ray(keys, first, counts, seg_of, &sg, bucket, cx, cy, -nx, -ny, reach);
+        let (cx, cy) = (np_interp(dd, &s, xs), np_interp(dd, &s, ys));
+        let a = ray(cx, cy, nx, ny);
+        let b = ray(cx, cy, -nx, -ny);
         let v = a + b;
         if !v.is_nan() {
             w.push(v);
@@ -1827,8 +1867,9 @@ macro_rules! grade_segs {
 /// grading.grade_points by the reference traversal (gradebins::bucketed: segments outer, the points in BUCKET m
 /// squares): the binned one's twin for the identity tests and BNE_GRADE_BINNED=off. cut (segments, 6): a cutting's
 /// wall, top and top offset, left then right; ba / bb: the cross slope at each segment's ends (m per m toward its left:
-/// a banked curve, grading.bank); steep: a mountain pass road's (grading.Plan.steep: its sides fall to the natural
-/// ground at steep_run, from steep_t_min, between its retaining wall and its parapet); link: bit 0 the plan goes on
+/// a banked curve, grading.bank); steep: flags, gradebins::STEEP a mountain pass road's (grading.Plan.steep: its sides
+/// fall to the natural ground at steep_run, from steep_t_min, between its retaining wall and its parapet),
+/// gradebins::OPEN_TUNNEL a tunnel's open section (grading.Plan.open_tunnel); link: bit 0 the plan goes on
 /// before it, bit 1 after it (a point past such an end takes the segment's line carried on, up to extrap m, not its
 /// end height: on a grade the ends' heights blended in made a washboard of the plan's vertex step, the Stelvio
 /// 2026-11-01); rk: a road's grading rank (grading.grade_rank: a lower one gives way over a higher one's core);
@@ -2575,25 +2616,8 @@ fn srgb_monotonic() -> bool {
 /// Rows of out (row_len values each) filled by f(row, its values) on up to 8 threads in bands (each value from its own
 /// inputs only: the same numbers as one thread).
 fn par_rows<T: Send, F: Fn(usize, &mut [T]) + Sync>(out: &mut [T], row_len: usize, f: F) {
-    let rows = if row_len == 0 { 0 } else { out.len() / row_len };
-    let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1).min(8).min(rows.max(1));
-    if threads <= 1 || rows * row_len < 1 << 16 {
-        for (y, r) in out.chunks_mut(row_len.max(1)).enumerate() {
-            f(y, r);
-        }
-        return;
-    }
-    let per = rows.div_ceil(threads);
-    std::thread::scope(|sc| {
-        for (bi, band) in out.chunks_mut(per * row_len).enumerate() {
-            let f = &f;
-            sc.spawn(move || {
-                for (k, r) in band.chunks_mut(row_len).enumerate() {
-                    f(bi * per + k, r);
-                }
-            });
-        }
-    });
+    // (the process's shared cap, par.rs: a thread per 64 k values at most)
+    par::rows(out, row_len, par::threads_for(out.len(), 1 << 16), f)
 }
 
 pub(crate) fn mip_levels_core(img: numpy::ndarray::ArrayView3<u8>, lut: numpy::ndarray::ArrayView1<f32>, sharpen: f32)
@@ -6162,6 +6186,8 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(planends::plan_bridges_joined, m)?)?;
     m.add_function(wrap_pyfunction!(planends::plan_bridge_chain, m)?)?;
     m.add_function(wrap_pyfunction!(wallsindex::walls_index, m)?)?;
+    m.add_function(wrap_pyfunction!(roadwalls::road_near_cells, m)?)?;
+    m.add_function(wrap_pyfunction!(roadwalls::road_walls, m)?)?;
     // 194: planends (grading's bridge-end queries a cell's plan ends at a time: _ends_near, bridge_chain, the joined
     // ends of bridge_lifts / bridge_chain_ends_free); geodetic_to_enu_c / enu_to_geodetic_c (one height for all: the
     // conversions without a broadcast array); lonlat_to_ecef / ecef_to_frame (a layer's ECEF kept, Features.xy_in in
@@ -6378,6 +6404,49 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(aerialcov::aerial_cov_table, m)?)?;
     m.add_function(wrap_pyfunction!(aerialcov::aerial_pack_where, m)?)?;
     m.add_function(wrap_pyfunction!(aerialcov::aerial_pack_state, m)?)?;
-    m.add("VERSION", 276)?;
+    // 281: a cell's roads measured between the building walls in two calls without the interpreter lock (roadwalls:
+    // road_near_cells, road_walls; roadwidth.RoadWidths.measure_many), measure_row / clearance_row's loops shared
+    // with them (measure_core, clearance_core)
+    // 282 (on 281): the shared decision archives (decisions: BNGD blocks of road plans and
+    // cell facts, signed manifests, ed25519 checks, the npz transform; server/decisions.py, tools/build_decisions.py)
+    decisions::register(m)?;
+    // 285 (on 283; 284 is the governor branch's): the mod's textures encoded at install time from their lossless sources (texdds: texture_dds_files,
+    // texture_dds, TEXDDS_ID; modtextures.py, install.py, tools/package.py)
+    texdds::register(m)?;
+    // 287 (on 285; 286 is the stage-sharing branch's, 284 the governor branch's): the per-sample kernels on threads
+    // under one cap per process (par: set_native_threads, native_threads; grade_points_binned's bins, the mip levels,
+    // the CPU BC1 / BC7 encoders), the far textures' DDS on the CPU (bc1fast: dds_levels' integer mips and ISPC's BC1
+    // kernels; bc1_encode_fast, mip_levels_fast, bc1_ispc_linked)
+    m.add_function(wrap_pyfunction!(par::set_native_threads, m)?)?;
+    m.add_function(wrap_pyfunction!(par::native_threads, m)?)?;
+    m.add_function(wrap_pyfunction!(bc1fast::bc1_encode_fast, m)?)?;
+    m.add_function(wrap_pyfunction!(bc1fast::mip_levels_fast, m)?)?;
+    m.add_function(wrap_pyfunction!(bc1fast::bc1_ispc_linked, m)?)?;
+    // 290 (286 on its branch; 288 and 289 are other branches'): road stages shared by the server's processes (stageshare:
+    // stage_claim, stage_wait, stage_release, stage_busy, stage_put, stage_get; server/plancache.py's stage_*,
+    // grading._Planner._road_stage)
+    stageshare::register(m)?;
+    // 293 (291 and 292 are other branches'): RoadReach.grow takes the driver's intent (intent_turn, intent_brake,
+    // intent_s: server/reach.py intent())
+    // 295 (on 293; 294 is the stage-sharing fix branch's; written as 288 on 285, then 291 on 290): a ground photo's
+    // whole paint in one call from paint lists made once per set of map cells (paintlist: PaintStyle, PaintRoads,
+    // PaintPolys, PaintFields, paint_photo, pil_raster; server/paintlist.py, surface.paint_square), roadtone's coverage
+    // loop shared with it
+    paintlist::register(m)?;
+    // 296 (on 295; written as 294 on 290): the stage claims with an owner token, the process's start time and an
+    // uptime lease, changed only under the folder's lock; a damaged stage file written again (stage_claim / stage_wait
+    // repair; stage_put and stage_release take the token)
+    // 297: domes::dome_roof (a dome over any outline from its centroid or pole of inaccessibility: Streets GL's
+    // CurvedRoofBuilder, MIT; server/buildings.py _dome)
+    domes::register(m)?;
+    // 298: buildyears::oby_decode (a tile of the OSM building construction years, tools/build_osm_building_years.py,
+    // server/osmyears.py: the towers' facades by era, buildings.plan)
+    buildyears::register(m)?;
+    // 301 (299 is the detail packs' branch, 300 a shelved branch's): buildcolours::obc_decode (a tile of the OSM
+    // building and part colours, tools/build_osm_building_colours.py, server/osmcolours.py: the colours Overture drops)
+    buildcolours::register(m)?;
+    // 302: grow_along (grading.rail_yield_pieces' cut along the line, nearcross.rs; near_crossers' segments from a grid)
+    m.add_function(wrap_pyfunction!(grow_along, m)?)?;
+    m.add("VERSION", 302)?;
     Ok(())
 }

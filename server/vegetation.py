@@ -39,15 +39,22 @@ import staging
 
 log = logging.getLogger("earthd.vegetation")
 
-VERSION = 27          # (the cached cells hold their groups: 14 for the regional rules of GitHub #110; 16: the roads'
+VERSION = 28          # (the cached cells hold their groups: 14 for the regional rules of GitHub #110; 16: the roads'
                       # drawn widths and sidewalks kept clear; 17: BC's lidar canopy heights, mapdata's canopy layer 2;
                       # 18: the rounded junction corners kept clear, roadcorners.py; 19: one tree per flat crown,
                       # thin_tops; 20: none on or beside a bridge deck, _mask_decks; 21: orchard rows, canopy trees
                       # inside an orchard left out; 22: shrub lines between the crop rows; 23: both of those, the
                       # orchard rows and the deck mask; 24: no rocks or bushes on a beach's sand, beaches.py; 25: the
                       # Mediterranean basin's own trees, G_MEDITERRANEAN; 26: the far clumps, CLUMP_OF, and the
-                      # vineyards' rows, vineyard_items; the round bales after the harvest, bale_items; 27: no bushes in a bus station's yard, PR #1023)
+                      # vineyards' rows, vineyard_items; the round bales after the harvest, bale_items; 27: no bushes in a bus station's yard, PR #1023;
+                      # 28: lengths in ground metres at every latitude, _merc_k; ties among flat crowns by a hash)
 TREE_MIN_M = 3.0
+# The canopy raster, the scatter grids and the crown radii are in Web Mercator units (EPSG:3857: a metre there is
+# cos(lat) metres on the ground) and were tuned by eye at mid latitudes. Past them the same pixel counts covered less
+# ground: at 69 N tops were searched and thinned over radii 2.1x too small and the bushes' grids were 4.6x as dense
+# (a player's Lapland forest, 2026-11-14: "way too many trees", a grid pattern far away). _merc_k scales those lengths
+# to what they were at MERC_REF_LAT, so the tuned look holds everywhere (and the tropics are no longer a little sparse).
+MERC_REF_LAT = 40.0
 CROWN_SPACING = 0.5          # tops kept this many crown radii apart (0.8 looked sparse: the user, 2026-10-13)
 BUSH_MIN_M = 1.0
 KIND_TREE, KIND_BUSH, KIND_ROCK = 0, 1, 2
@@ -152,6 +159,12 @@ def _hash01(a, b, salt):
     x *= np.uint64(0xBF58476D1CE4E5B9)
     x ^= x >> np.uint64(29)
     return (x >> np.uint64(11)).astype(np.float64) / float(1 << 53)
+
+
+def _merc_k(lat):
+    """Web Mercator length per tuned length at latitude lat (1 at MERC_REF_LAT, 2.14 at 69 N, 0.77 at the equator)."""
+    c = dmath.cos(dmath.radians(min(abs(float(lat)), 85.0)))
+    return dmath.cos(dmath.radians(MERC_REF_LAT)) / max(c, 0.05)
 
 
 def _shift_max(a, r):
@@ -431,10 +444,11 @@ class Vegetation:
         p = np.pad(h, 1, mode="edge")
         hs = sum(p[a:a + n_r, b:b + n_c] for a in range(3) for b in range(3)) / 9.0
         tops = np.zeros(h.shape, bool)
+        k = _merc_k((lat0 + lat1) / 2)     # (the radii below in pixels at MERC_REF_LAT: scaled to the ground's)
         for lo_m, hi_m, r in ((BUSH_MIN_M, TREE_MIN_M, 1), (TREE_MIN_M, 8.0, 2), (8.0, 15.0, 3), (15.0, 1e9, 4)):
             band = (hs >= lo_m) & (hs < hi_m)
             if band.any():
-                tops |= band & (hs >= _shift_max(hs, r))
+                tops |= band & (hs >= _shift_max(hs, max(1, int(round(r * k)))))
         tops &= ~blocked
         tops[~rj, :] = False
         tops[:, ~ci] = False
@@ -459,7 +473,13 @@ class Vegetation:
             tops |= moved
         blocked |= road
         jj, ii = np.nonzero(tops)
-        jj, ii = _thin(jj, ii, hs[jj, ii], chm.dx)     # one top per crown (flat crowns had several)
+        # one top per crown (flat crowns had several); a crown's radius in pixels as at MERC_REF_LAT (chm.dx / k), and
+        # equal heights (a canopy raster upsampled into flat plateaus) ranked by a hash of the global pixel, not by
+        # position: the position order left the tops of a plateau on a regular lattice, rows seen from afar
+        gx0 = np.floor((mx[ii] + 20037508.342789244) / chm.dx).astype(np.int64)
+        gy0 = np.floor((20037508.342789244 - my[jj]) / chm.dy).astype(np.int64)
+        tie = (_hash01(gx0, gy0, 29) * 1e-3).astype(np.float32)
+        jj, ii = _thin(jj, ii, hs[jj, ii] + tie, chm.dx, k)
         th = hs[jj, ii]
         tlon, tlat = _to4326(mx[ii], my[jj])
         is_tree = th >= TREE_MIN_M
@@ -544,7 +564,7 @@ class Vegetation:
             return _empty()
         ex0, ey0 = _to3857(lon0, lat0)
         ex1, ey1 = _to3857(lon1, lat1)
-        s = EDGE_CELL_M
+        s = EDGE_CELL_M * _merc_k((lat0 + lat1) / 2)     # (in ground metres as at MERC_REF_LAT)
         GI, GJ = np.meshgrid(np.arange(math.floor(ex0 / s), math.ceil(ex1 / s)),
                              np.arange(math.floor(ey0 / s), math.ceil(ey1 / s)))
         GI, GJ = GI.ravel(), GJ.ravel()
@@ -596,7 +616,7 @@ class Vegetation:
         lon0, lat0, lon1, lat1 = cd.bounds
         ex0, ey0 = _to3857(lon0, lat0)
         ex1, ey1 = _to3857(lon1, lat1)
-        s = SCATTER_CELL_M
+        s = SCATTER_CELL_M * _merc_k((lat0 + lat1) / 2)  # (in ground metres as at MERC_REF_LAT)
         gi = np.arange(math.floor(ex0 / s), math.ceil(ex1 / s))
         gj = np.arange(math.floor(ey0 / s), math.ceil(ey1 / s))
         GI, GJ = np.meshgrid(gi, gj)
@@ -660,14 +680,17 @@ class Vegetation:
                      (0.8 + 0.4 * _hash01(GI[sel], GJ[sel], 17)).astype(np.float32)) if n else _empty()
 
 
-def _thin(jj, ii, h, px):
+def _thin(jj, ii, h, px, k=1.0):
     """Non-maximum suppression: the tallest tops first, each removing the others within its crown
     radius (0.12 h + 1 m, times CROWN_SPACING). Deterministic (ties broken by position). earthfast thin_tops
-    (2026-10-23: the same tops as the Python loop it replaced)."""
+    (2026-10-23: the same tops as the Python loop it replaced). k (_merc_k): the pixels judged at the tuned scale, their
+    indices divided by k (thin_tops' radius and its 1.5 px floor are in pixels: at 69 N a pixel is 0.47 of one at
+    MERC_REF_LAT on the ground, and the floor let ~3x the trees stand)."""
     if len(jj) == 0:
         return jj, ii
     fast.require(64, "thin_tops")
-    keep = fast._ef.thin_tops(np.ascontiguousarray(jj, np.int64), np.ascontiguousarray(ii, np.int64),
+    sj, si = (jj, ii) if k == 1.0 else (np.rint(jj / k), np.rint(ii / k))
+    keep = fast._ef.thin_tops(np.ascontiguousarray(sj, np.int64), np.ascontiguousarray(si, np.int64),
                               np.ascontiguousarray(h, np.float32), float(CROWN_SPACING), float(px))
     return jj[keep], ii[keep]
 
@@ -1649,6 +1672,16 @@ class Tracker:
         self._quads = {}            # (anchor id, key) -> its quad in that anchor's world
         self.rebuilt = 0            # tiles built again for a key sent before (diagnostics: 0 with geo)
         self.ever = set() if rebuild_history else None
+        # (geotiles: redo_all, the tiles sent asked for again, sent again only where their file changed; digests: the
+        # sent files' digests are kept for that, earthd's stale mode turns it on)
+        self.redo, self.sent_h, self.digests = set(), {}, False
+        self.epoch = 0              # (drop_all: a build started before it lands unwanted)
+
+    def redo_all(self):
+        """Every geotile sent is asked for again (earthd Connection.stale_run's swap: they may be an older version's);
+        one whose file comes back the same is not sent."""
+        if self.geo:
+            self.redo = set(self.sent)
 
     def close(self):
         if self.pool is not None:
@@ -1665,13 +1698,15 @@ class Tracker:
         car = getattr(self, "car", ())
         return sum(1 for k in car if k in self.sent), len(car)
 
-    def on_pose(self, conn, aid, x, y, loop, build, view=None, foci=(), frame=None):
+    def on_pose(self, conn, aid, x, y, loop, build, view=None, foci=(), frame=None, tree=None):
         """As roads.Tracker.on_pose: the tiles within send_m of the car (x, y) and of the camera when it is away
         (view), the car's first; dropped beyond drop_m of both. foci: other vehicles' collision foci (x, y, r, ...)
-        whose trees collide: the tiles within r + 128 m of each, after the car's and camera's, kept within r + 256 m."""
+        whose trees collide: the tiles within r + 128 m of each, after the car's and camera's, kept within r + 256 m.
+        tree: the car's time-to-reach tree (reach.Tree; geotiles only): the car's tiles in its order
+        (reach.order_geotiles: right round the car, then along the way it goes) instead of nearest first."""
         import roads as roadsmod
         if self.geo:
-            return self._on_pose_geo(conn, aid, x, y, loop, build, view, foci, frame)
+            return self._on_pose_geo(conn, aid, x, y, loop, build, view, foci, frame, tree)
         if aid != self.aid:
             for f in self.futs.values():
                 f.cancel()                  # the old anchor's that have not started
@@ -1713,7 +1748,7 @@ class Tracker:
             self.sent.discard(k)
             conn.send({"type": f"{self.kind}_drop", "anchorId": aid, "key": f"{k[0]}_{k[1]}"})
 
-    def _on_pose_geo(self, conn, aid, x, y, loop, build, view, foci, frame):
+    def _on_pose_geo(self, conn, aid, x, y, loop, build, view, foci, frame, tree=None):
         """on_pose for geotiles: the same rules (send_m, drop_m, the camera's, other cars' foci; group_z's whole groups,
         inner's tiles left out), the tiles' quads in the anchor's world (frame: its EnuFrame); an anchor change keeps
         what was sent and in flight."""
@@ -1744,6 +1779,12 @@ class Tracker:
             for p in spots:
                 skip.update((a, b) for a, b, _d in geotiles.tiles_near(frame, p[0], p[1], self.inner[0], z))
         car = [k for k in near(x, y, self.send_m) if k not in skip]
+        if tree is not None and car:
+            import reach
+            try:
+                car = reach.order_geotiles(tree, frame, car, x, y, z)
+            except Exception as e:      # (nearest first, as before)
+                log.debug("%s geotiles in the tree's order: %s: %s", self.kind, type(e).__name__, e)
         self.car = set(car)
         seen = [k for k in near(*view, self.send_m) if k not in skip] if view else []
         others = []
@@ -1754,13 +1795,15 @@ class Tracker:
             if k not in done:
                 done.add(k)
                 order.append(k)
-        want = [k for k in order if k not in self.sent and k not in self.building]
+        self.redo &= self.sent
+        want = [k for k in order if (k not in self.sent or k in self.redo) and k not in self.building]
         for gx, gy in want[:max(0, self.per_pose - len(self.building))]:
             self.building.add((gx, gy))
             fut = self.futs[(gx, gy)] = loop.run_in_executor(self.pool, build, gx, gy)
-            fut.add_done_callback(lambda f, k=(gx, gy): self._built_geo(conn, k, f))
+            fut.add_done_callback(lambda f, k=(gx, gy), e=self.epoch: self._built_geo(conn, k, f, e))
         for k in self._far_sent(spots, foci):
             self.sent.discard(k)
+            self.sent_h.pop(k, None)
             conn.send({"type": f"{self.kind}_drop", "anchorId": aid, "key": geotiles.key(*k, z)})
             gone = getattr(getattr(conn, "s", None), "geo_dropped", None)
             if callable(gone):              # (its session files: deleted once no game has it, GitHub #599)
@@ -1803,8 +1846,27 @@ class Tracker:
                 self._quads.clear()
         return geotiles.quad_dist(q, x, y)
 
-    def _built_geo(self, conn, key, fut):
+    def drop_all(self, conn):
+        """Every geotile sent dropped (a drop message each) and the builds in flight left unwanted (their results are
+        not sent): the kind turned off while its tiles show (the horizon ring at the Near building distance, Codex
+        review: with no more poses its tiles were never dropped)."""
         import geotiles
+        z = self.z or geotiles.Z
+        self.epoch += 1
+        for f in list(self.futs.values()):
+            f.cancel()
+        self.futs, self.building = {}, set()
+        gone = getattr(getattr(conn, "s", None), "geo_dropped", None)
+        for k in sorted(self.sent):
+            conn.send({"type": f"{self.kind}_drop", "anchorId": self.aid, "key": geotiles.key(*k, z)})
+            if callable(gone):
+                gone(self.kind, k, geotiles.key(*k, z))
+        self.sent, self.sent_h, self.redo, self.car = set(), {}, set(), set()
+
+    def _built_geo(self, conn, key, fut, epoch=None):
+        import geotiles
+        if epoch is not None and epoch != self.epoch:
+            return                      # (started before drop_all: unwanted)
         self.building.discard(key)
         self.futs.pop(key, None)
         if fut.cancelled():
@@ -1818,6 +1880,19 @@ class Tracker:
             return
         path, n, frame, pivot = res[:4]
         shapes = res[4] if len(res) > 4 else None       # (the far geotiles': {what: shape file}, pooled paths below)
+        again = key in self.redo
+        self.redo.discard(key)
+        if self.digests or again:
+            h = None
+            try:
+                import hashlib
+                with open(os.path.join(conn.s.out_dir, os.path.basename(path)), "rb") as f:
+                    h = hashlib.sha1(f.read()).digest()
+            except (OSError, AttributeError):
+                pass
+            if again and h is not None and self.sent_h.get(key) == h and key in self.sent:
+                return                  # (the same tile as the one the mod has)
+            self.sent_h[key] = h
         if self.ever is not None:
             if key in self.ever:
                 self.rebuilt += 1
@@ -1882,7 +1957,7 @@ class Tracker:
         if data is not None:                # (the game need not open the file: staging.inline_json)
             m["data"] = data
         pool = getattr(getattr(conn, "s", None), "pool_shapes", None)
-        if self.kind in ("bldfar", "bldsky", "brfar") and pool is not None:     # its mesh at a pooled shape path (matslots.py)
+        if self.kind in ("bldfar", "bldsky", "brfar", "bldpack") and pool is not None:     # its mesh at a pooled shape path (matslots.py)
             slots = pool(conn, {"shape": f"{self.kind}_{aid}_{key[0]}_{key[1]}.cdae"})
             if slots:
                 m["slots"] = slots
