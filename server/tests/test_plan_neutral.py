@@ -72,7 +72,7 @@ PLANS_READ = ("BNE_BUMPS", "BNE_DIRT_BANK", "BNE_DIRT_BUMP", "BNE_ENTRANCE_FLARE
               "BNE_RAIL_SEAM_NATURAL",
               "BNE_SPEED_TAPERS",
               # (road revamp v2 in the Revamped roads setting, 2026-11-19)
-              "BNE_BATTER", "BNE_ROADSHAPE", "BNE_SIDEWALK_V2")
+              "BNE_BATTER", "BNE_ROADSHAPE", "BNE_SIDEWALK_V2", "BNE_ROADSURF_V3")
 # Experimental switches the planning does not read that are still NOT on the list, and why (each keeps its keys)
 NOT_LISTED = {
     "BNE_SURFACE_V2": "road tiles' surface overlays and marking lift only (roadmesh / roadwear, revamp v2 P1c); comes with the Revamped roads setting, whose other switches the plans read, so it stays keyed with it",
@@ -587,9 +587,9 @@ class StaticGuardTest(unittest.TestCase):
     def test_the_native_module_reads_none(self):
         """The planning's native kernels (earthfast) read no listed switch (their few environment reads are others)."""
         src = ROOT / "native" / "earthfast" / "src"
-        if not src.is_dir():
-            self.skipTest("no native sources")
-        text = "\n".join(p.read_text(encoding="utf-8", errors="replace") for p in sorted(src.rglob("*.rs")))
+        sources = sorted(src.rglob("*.rs"))
+        self.assertIn(src / "lib.rs", sources, "earthfast sources required for the environment audit")
+        text = "\n".join(p.read_text(encoding="utf-8") for p in sources)
         for env in revisit.PLAN_NEUTRAL:
             self.assertNotIn(env, text)
 
@@ -667,25 +667,48 @@ class KeysTest(unittest.TestCase):
                     "other_kind": revisit.format_marker("otherkind", 1)}
 
     def test_defaults_are_todays_keys(self):
+        import arcticdem
         import bakepack
         import decisions
+        import fabdem
+        import flattown
         import roads
         _fresh_keys()
-        empty = hashlib.sha1().hexdigest()[:16]
-        self.assertEqual(revisit.switches_key(), empty)
-        self.assertEqual(revisit.plans_switches_key(), empty, "the same hash of the same (no) variables")
+        # The fork's enabled ground sources are versioned even when no variable is set.
+        defaults = {"BNE_ARCTICDEM": f"1:g{arcticdem.GROUND_VERSION}", "BNE_FABDEM": f"1:{fabdem.RELEASE}",
+                    "BNE_FLAT_TOWN": f"1:v{flattown.VERSION}"}
+
+        def expected(extra):
+            env = {**defaults, **extra}
+            return hashlib.sha1("".join(f"{k}={env[k]}" for k in sorted(env)).encode()).hexdigest()[:16]
+
+        base = expected({})
+        self.assertEqual(revisit.switches_key(), base)
+        self.assertEqual(revisit.plans_switches_key(), base, "the default ground changes the plans too")
         for kind in ("plans", "cellfacts", "otherkind"):
-            self.assertEqual(revisit.format_marker(kind, 7), f"fmt:{kind}:7:{empty}", "the marker as before")
-        self.assertEqual(decisions.vkey_doc(dict(self.VERSIONS))["switches"], empty)
+            self.assertEqual(revisit.format_marker(kind, 7), f"fmt:{kind}:7:{base}", "the fork's default marker")
+        self.assertEqual(decisions.vkey_doc(dict(self.VERSIONS))["switches"], base)
         old = hashlib.sha1(f"BNE_BRIDGE_PROFILE={roads.bridge_profile_mode()}".encode()).hexdigest()[:16]
         self.assertEqual(bakepack.switches(), old, "the packs' and BeamMP shares' switches as before")
         # (and with a switch off the list set, every key as before: the list takes nothing else out)
         with mock.patch.dict(os.environ, {"BNE_BUMPS": "1", "BNE_DEM_ZOOM": "13"}):
             _fresh_keys()
-            h = hashlib.sha1(b"BNE_BUMPS=1BNE_DEM_ZOOM=13").hexdigest()[:16]
+            h = expected({"BNE_BUMPS": "1", "BNE_DEM_ZOOM": "13"})
             self.assertEqual(revisit.switches_key(), h)
             self.assertEqual(revisit.plans_switches_key(), h)
             self.assertEqual(revisit.format_marker("plans", 7), f"fmt:plans:7:{h}")
+
+    def test_fork_ground_switches_change_plan_keys(self):
+        names = ("BNE_ARCTICDEM", "BNE_FABDEM", "BNE_FLAT_TOWN")
+        base = self.keys({})
+        explicit = self.keys({k: "1" for k in names})
+        for key in ("switches", "plans_switches", "plans", "cellfacts", "vkey"):
+            self.assertEqual(explicit[key], base[key], key)
+        for name in names:
+            with self.subTest(switch=name):
+                off = self.keys({name: "0"})
+                for key in ("switches", "plans_switches", "plans", "cellfacts", "vkey"):
+                    self.assertNotEqual(off[key], base[key], key)
 
     def test_only_neutral_switches_keep_the_plans_keys(self):
         base = self.keys({})
@@ -754,8 +777,7 @@ class CorpusTest(unittest.TestCase):
         return r.returncode, r.stdout.strip().splitlines()[-1:] if r.stdout.strip() else r.stderr
 
     def test_plans_and_facts_identical(self):
-        if not CORPUS.is_dir():
-            self.skipTest(f"no corpus cache at {CORPUS}")
+        self.assertTrue(CORPUS.is_dir(), f"requested corpus cache missing at {CORPUS}")
         self.places = os.environ.get("PLAN_NEUTRAL_PLACES", "laramie")
         with tempfile.TemporaryDirectory(dir=os.path.expanduser("~/bnge-tests") if
                                          os.path.isdir(os.path.expanduser("~/bnge-tests")) else None) as tmp:

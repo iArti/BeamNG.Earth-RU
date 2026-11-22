@@ -218,6 +218,22 @@ class RoadWearTest(unittest.TestCase):
 V2_MATS = {"bne_wear_var_01", "bne_wear_var_02", "bne_wear_tread2", "bne_wear_patchstrip"}
 
 
+class WearMaterialsTest(unittest.TestCase):
+    def test_wear_takes_shadows(self):
+        """The wear materials write no depth (translucentZWrite false); without translucentRecvShadows the forward pass
+        lit them as in full sun, bright streaks over shaded asphalt (the user's report 111; in-game A/B 2026-11-19: on,
+        they darken with the asphalt in shade)."""
+        import json
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "mod", "beamng_earth", "levels",
+                            "beamng_earth", "art", "shapes", "beamngEarth", "roadwear.materials.json")
+        with open(path) as f:
+            mats = json.load(f)
+        self.assertTrue(mats)
+        for name, m in mats.items():
+            with self.subTest(name=name):
+                self.assertTrue(m.get("translucentRecvShadows"))
+
+
 class SurfaceV2Test(unittest.TestCase):
     """The road revamp v2's surface overlays (BNE_SURFACE_V2: roadwear.surface_chunks, earthfast.surface_plan; the
     road mesh's lifts, ground clearance and draw order: roadmesh.SURFACE_V2)."""
@@ -258,6 +274,34 @@ class SurfaceV2Test(unittest.TestCase):
         patches = len([c for c in ch if c["m"] == "bne_wear_patchstrip"]) / (L / 1000)
         self.assertTrue(5 <= patches <= 11, patches)      # about 8 a km
 
+    def test_city_tyre_wear_stays_inside_its_lane(self):
+        for cls, urban in (("primary", True), ("primary", False), ("motorway", True)):
+            with self.subTest(cls=cls, urban=urban):
+                street = spec(cls=cls, urban=urban, lanes=3, width=10.2, oneway=True)
+                drive, lanes = roads.lane_layout(street)
+                rd = [("street", street, line(0, 128, 1200, 128), 0.0)]
+                widths = [c["w"] for c in plan(rd, box=(-10, 0, 1210, 256)) if c["m"] == "bne_wear_tread2"]
+                self.assertTrue(widths)
+                if cls == "primary" and urban:
+                    self.assertEqual(set(widths), {round(drive / lanes, 2)})
+                else:
+                    self.assertTrue(all(4.0 <= w <= 5.0 for w in widths))
+
+    def test_v2_leaves_out_the_old_lane_strips(self):
+        """With the v2 overlays the full-lane strips (polish, sealed, cracks) are left out even with BNE_WEAR_STRIPS=on
+        (they lay over the v2 wear and patch strips 0.2 mm apart); the manhole covers stay."""
+        rd = [("c", spec(surf="concrete", lanes=4, cls="motorway", width=16.0), line(128, -500, 128, 800), 0.0),
+              ("a", spec(lanes=2), line(-500, 128, 800, 128), 0.0)]
+        from unittest import mock
+        with mock.patch.object(roadwear, "STRIPS_ON", True):
+            got = kinds(plan(rd))
+            with mock.patch.object(roadwear, "SURFACE_V2", False):
+                old = kinds(plan(rd))
+        self.assertTrue({"bne_wear_sealed", "bne_wear_cracks"} & set(old), old)     # (drawn without v2)
+        self.assertFalse({"bne_wear_tread", "bne_wear_sealed", "bne_wear_cracks"} & set(got), got)
+        self.assertIn("bne_wear_tread2", got)
+        self.assertEqual("bne_spot_manhole" in got, "bne_spot_manhole" in old)
+
     def test_variation_runs_through_junctions(self):
         """The variation strips run on across a crossing road's carriageway (the stock maps'); the wear stops."""
         a = ("a", spec(lanes=2, width=7.4), line(-500, 128, 800, 128), 0.0)
@@ -274,14 +318,45 @@ class SurfaceV2Test(unittest.TestCase):
             x = np.asarray(c["n"])[:, 0]
             self.assertFalse(x.min() < 124 and x.max() > 132, "the wear stops at the crossing carriageway")
 
+    def test_crossing_cut_fades_but_a_tile_clip_keeps_its_station(self):
+        a = ("a", spec(lanes=2, width=7.4), line(-500, 128, 800, 128), 0.0)
+        b = ("b", spec(lanes=2, width=7.4), line(128, -500, 128, 800), 0.0)
+        full = plan([a, b], box=(-500, -500, 800, 800))
+        clipped = plan([a, b], box=(95, 112, 110, 144))
+        def tread(chunks):
+            return [c for c in chunks if c["m"] == "bne_wear_tread2"
+                    and abs(c["n"][0][1] - 128) < 4 and abs(c["n"][-1][1] - 128) < 4]
+        at_crossing = [c for c in tread(full) if any(abs(p[0] - 128) < 8 for p in (c["n"][0], c["n"][-1]))]
+        self.assertTrue(at_crossing)
+        for c in at_crossing:
+            self.assertEqual(c["s0"], 0.0)
+            self.assertEqual(c["s1"], c["slen"])
+        partial = [c for c in tread(clipped) if c["s0"] > 0.01 or c["s1"] < c["slen"] - 0.01]
+        self.assertTrue(partial)
+        for c in partial:
+            ref = next(v for v in tread(full) if (v["w"], v["fend_m"]) == (c["w"], c["fend_m"]))
+            self.assertEqual(c["slen"], ref["slen"])
+            self.assertAlmostEqual(c["s0"], c["n"][0][0] - ref["n"][0][0], delta=.003)
+
     def test_same_pieces_in_two_tiles(self):
         rd = [("x", spec(lanes=2, cls="secondary"), line(-1000, 300, 1500, 300), 0.0)]
         a = [c for c in plan(rd, box=(0, 172, 256, 428)) if c["m"] in V2_MATS]
         b = [c for c in plan(rd, box=(200, 172, 456, 428)) if c["m"] in V2_MATS]
-        key = lambda c: (c["m"], c["w"], c["tl"], c["slen"], c.get("fend_m"))     # noqa: E731
-        common = {key(c) for c in a if np.asarray(c["n"])[:, 0].max() > 205} & {key(c) for c in b}
-        self.assertTrue(common)
-        self.assertEqual(plan(rd, box=(0, 172, 256, 428)), plan(rd, box=(0, 172, 256, 428)))
+        def overlap(chunks):
+            pieces = []
+            for c in chunks:
+                points = np.asarray(c["n"])
+                lo, hi = max(200., points[0, 0]), min(256., points[-1, 0])
+                if hi <= lo:
+                    continue
+                # This fixture runs due east. The two clipped chunks must draw the same
+                # span, width and texture at the same station on the underlying piece.
+                pieces.append((c["m"], lo, hi, points[0, 1], c["w"], c["tl"], c["slen"],
+                               round(c["s0"] + lo - points[0, 0], 3), c["fend_m"]))
+            return sorted(pieces)
+        shared = overlap(a)
+        self.assertTrue(shared)
+        self.assertEqual(shared, overlap(b))
 
     def test_clear_keeps_a_corner_on_a_flat_cells_edge_beside_a_step(self):
         """follow_ground's clear: a corner on the edge a flat cell shares with a step cell (a wall the lattice draws as

@@ -16,6 +16,8 @@ import re
 import sys
 import urllib.request
 
+import npyfirst  # noqa: F401
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "server"))
 import arcticdem  # noqa: E402

@@ -1,9 +1,11 @@
 """builtground.py: the ground photo round buildings painted from their footprints (BeamNG.Earth-RU): which footprints
 count, the apron, the courtyards (small ones paved, a block garden not), the photo's greenery kept, the shadow."""
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
 import numpy as np
 
@@ -97,6 +99,34 @@ class MaskTest(unittest.TestCase):
         self.assertLess(float(shadow[50, 61]), 0.95)                # right outside a wall: darker
         self.assertAlmostEqual(float(shadow[50, 95]), 1.0, places=3)     # far off: as it was
         self.assertAlmostEqual(float(shadow[50, 50]), 1.0, places=3)     # under the building: untouched
+
+
+class PhotoIntegrationTest(unittest.TestCase):
+    def test_completed_far_photo_keeps_building_ground(self):
+        """The native far-photo writer still paints the fork's aprons and courtyards."""
+        import geodesy
+        import imagery
+        import surface
+
+        frame = geodesy.EnuFrame(60.0, 30.0)
+        e = np.array([-10.0, 10.0, 10.0, -10.0])
+        n = np.array([-10.0, -10.0, 10.0, 10.0])
+        lat, lon, _ = frame.enu_to_geodetic(e, n, np.zeros(4))
+        building = Feats(**vars(feats_of([np.c_[lon, lat]], classes=["apartments"])))
+        surf = SimpleNamespace(roads=lambda *a: ([], True), buildings=lambda *a: [building])
+        rgb = np.full((64, 64, 3), (170, 160, 145), np.uint8)
+        with mock.patch.object(builtground, "ON", True), tempfile.TemporaryDirectory() as d:
+            expected = builtground.photo_built(rgb, frame, -32.0, -32.0, 64.0, [building])
+            self.assertTrue(np.any(expected != rgb), "the building must change the ground photo")
+            layers = surface.square_paint_layers(frame, -32.0, -32.0, 64.0, 64, 64, surf)
+            np.testing.assert_array_equal(layers.paint(rgb), expected)
+            canvas = imagery.fast._ef.PhotoCanvas(64, 0)
+            canvas.fill((170, 160, 145), imagery.POLAR_RGB, None)
+            photo = imagery.FarPhoto(canvas, None)
+            path = Path(d) / "building.dds"
+            size = photo.write(str(path), None, True, paint=layers)
+            self.assertEqual(size, path.stat().st_size)
+            self.assertEqual(path.read_bytes(), imagery.encode_dds(expected, True))
 
 
 if __name__ == "__main__":

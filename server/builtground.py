@@ -35,6 +35,18 @@ AO_DARK = 0.72                  # the ground right at a wall: this much of its b
 SKIP_CLASSES = {"roof", "carport", "canopy"}    # open structures: the ground under them shows
 
 
+class BuildingPaint:
+    """Building ground before the native paint layers, for RGB photos and completed FarPhoto canvases alike."""
+
+    def __init__(self, layers, frame, x0, y0, size, buildings):
+        self.layers = layers
+        self.area = (frame, x0, y0, size)
+        self.buildings = buildings
+
+    def paint(self, rgb):
+        return self.layers.paint(photo_built(rgb, *self.area, self.buildings))
+
+
 def building_pads(feats_list):
     """The outer rings of the buildings' footprints as (lat (k,), lon (k,)) pads (surface._pads_px's form): standing
     buildings only (not underground ones, nor open roofs and carports)."""

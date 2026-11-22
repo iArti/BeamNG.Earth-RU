@@ -602,6 +602,8 @@ class OvertureTest(Sources, SmallBlocks, unittest.TestCase):
         md, t = self.mapdata()
         cd = md.cell(mf.CELL, ("roads",))
         r = cd.layers["roads"]
+        self.assertTrue(callable(getattr(r, "_bnge_gradesep", None)))
+        self.assertTrue(callable(getattr(r, "_bnge_neighbours", None)))
         self.assertEqual(list(r.ids), ["seg-00", "seg-01", "seg-02", "seg-03", "seg-04", "seg-edge"])
         self.assertEqual(list(r.attrs["class"]), ["residential", "primary", "footway", "service", "track",
                                                   "secondary"])               # seg-03 v1, not the old v0
@@ -650,6 +652,8 @@ class OvertureTest(Sources, SmallBlocks, unittest.TestCase):
         self.assertTrue(np.isnan(b.attrs["height"][b.index("bld-00")]))
         self.assertEqual(len(b.parts(b.index("bld-yard"))[0]), 2)               # exterior + courtyard
         w = cd.layers["water"]
+        self.assertFalse(hasattr(w, "_bnge_gradesep"))
+        self.assertFalse(hasattr(w, "_bnge_neighbours"))
         h = w.index("wat-harbour")
         self.assertTrue(w.clipped[h] and w.attrs["is_salt"][h])
         ring = w.parts(h)[0][0]
