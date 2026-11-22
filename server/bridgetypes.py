@@ -373,6 +373,8 @@ def chain_structures(frame, parts, wet_fn=None, infra=()):
         code, shape = resolve_type(code, nbi_t, tags)
         if code in (0, PLAIN):
             continue                        # a plain kind: nothing drawn there
+        if code in ARCH_TYPES and masonry(tags):
+            continue                        # BeamNG.Earth-RU: a stone or brick arch is the bridge's body, no steel ribs
         info = ({**record(found[0][1]), "src": "osm+nbi"} if found else
                 {"span": 0.0, "length": 0.0, "width": 0.0, "src": "osm"})
         if shape:
@@ -458,6 +460,14 @@ def _near_sites(c, sites):
             if len(r) >= 2 and _seg_dist(c, np.vstack([r, r[:1]])) <= OWN_RECORD_M:
                 return True
     return False
+
+
+MASONRY = ("stone", "brick", "masonry", "granite")     # BeamNG.Earth-RU: OSM material / bridge:material values
+
+
+def masonry(tags):
+    """Is the bridge tagged as built of stone or brick (an arch of its own body, drawn as a plain deck)?"""
+    return any(str((tags or {}).get(k, "")).strip().lower() in MASONRY for k in ("bridge:material", "material"))
 
 
 def resolve_type(code, nbi_t, tags=None):
@@ -1053,6 +1063,8 @@ def main_span(P, arcs, info, ground_fn, wet_fn=None):
     share = ARCH_SPAN_SHARE if info["type"] in ARCH_TYPES else SPAN_SHARE
     span = (info["span"] if str(info.get("src", "")).endswith(("nbi", "wd")) and info.get("span")
             else share * (run[1] - run[0]))
+    if float(info.get("length") or 0.0) > 0.0:     # BeamNG.Earth-RU: no span longer than the whole bridge (a record's
+        span = min(span, float(info["length"]))     # length, where it gives no span): a short canal bridge stays plain
     span = float(min(span, SPAN_MAX, s[-1] * 0.9))
     if span < SPAN_MIN:
         return None

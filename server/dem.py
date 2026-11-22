@@ -45,6 +45,8 @@ from PIL import Image
 import cache as cachemod
 import cog as cogmod
 import dsmground
+import fabdem as fabdemmod
+import flattown as flattownmod
 import fast
 import dmath
 import dnp
@@ -104,6 +106,15 @@ DECODED_VERSION = 4          # 2: tiles past the lidar's depth upsampled from it
                              # filled (fill_holes); 3: Canada's HRDEM lidar (hrdem.py) from z13 down; 4: LidarBC,
                              # and z12 / z13 shifted to its ground (BIAS_*)
 ARCTIC_VERSION = arcticdemmod.GROUND_VERSION    # the mirror's tiles with ArcticDEM's ground in them
+# FABDEM's ground (fabdem.py) where Mapterhorn has no lidar: z12 tiles replaced, every deeper tile there made from them.
+# BNE_FABDEM=0 turns it off; a build waits for a tile's download as for ArcticDEM (BNE_ARCTIC_WAIT_S, 15 s).
+FABDEM = os.environ.get("BNE_FABDEM", "1") != "0"
+
+
+def fabdemmod_wait():
+    return arcticdemmod.WAIT_S
+
+
 ARCTIC_MAX_ZOOM = 15        # ArcticDEM's ground is made for tiles of this zoom; deeper ones are enlarged from them
 # The mirror's own generation (its folder: decoded/v<DECODED_VERSION>m<MIRROR_GEN>), apart from DECODED_VERSION, which is
 # in the format-keyed caches' identity (mapdata.dem_identity: raising it plans every player's cells again). 2
@@ -386,6 +397,7 @@ class Dem:
         self._pack_locks = {}           # pack key -> lock: one fetch of a pack at a time in this process
         self.arctic = arcticdemmod.ArcticDem(cache_dir, self.fetcher) if ARCTICDEM else None
         self.arctic_served = set()      # tile keys with ArcticDEM ground in them
+        self.fab_served = set()         # z12 keys with FABDEM's ground (every deeper tile under them has it too)
         # zoom 13 and deeper from Mapterhorn's regional archives (mtarchive.py), the endpoint only when they cannot
         # be read
         self.archives = (mtarchive.Archives(cache_dir, self.fetcher, self._archive_items)
@@ -418,6 +430,10 @@ class Dem:
         with self._lock:
             self._lru.clear()
             self._lru_short.clear()
+        # (BeamNG.Earth-RU: ArcticDEM's, FABDEM's and the dense towns' ground caches too)
+        for o in (getattr(self, "arctic", None), getattr(self, "fabdem", None), getattr(self, "_flattown", None)):
+            if o is not None and hasattr(o, "clear_memory"):
+                o.clear_memory()
     def _canada(self, key, a):
         """Tile key's heights a with Canada's lidar terrain (hrdem.py) put in where it has data (z13 and deeper)."""
         z, x, y = key
@@ -595,14 +611,16 @@ class Dem:
         if getattr(self, "arctic", None) is None or a is None or not arcticdemmod.covers(z, x, y):
             return a
         if z < FINE_MIN_ZOOM:
-            return self._arctic_bias(key, a)
+            return a                # (the near ground is moved to Mapterhorn's level: arcticdem.level_offset)
         if z > ARCTIC_MAX_ZOOM:
             # (a deeper tile is its z15 parent enlarged where Mapterhorn has no lidar: that parent already has the
             # mosaic's ground, ~1.2 m pixels for its 2 m; made again per z16 tile it is 4x the work, and the road
             # planners read z16)
             return a
         try:
-            got = self.arctic.tile(z, x, y, a)
+            got = self.arctic.tile(z, x, y, a, base_of=lambda zz, xx, yy: self._load_tile((zz, xx, yy)),
+                                   base_near=lambda zz, xx, yy: self._hongkong(
+                                       (zz, xx, yy), self._canada((zz, xx, yy), self._make_tile0((zz, xx, yy)))))
         except arcticdemmod.NotCached:      # (its bytes are being fetched: the next build of the place has them)
             self._count("arcticdem:pending")
             self._partial()
@@ -1272,7 +1290,8 @@ class Dem:
     def _mirror_path(self, key):
         z, x, y = key
         hk = "h" if self.hkdtm is not None and hkdtmmod.covers(z, x, y) else ""     # (made with Hong Kong's DTM)
-        version = f"v{DECODED_VERSION}" + (f"-arctic{ARCTIC_VERSION}" if getattr(self, "arctic", None) else "")
+        version = f"v{DECODED_VERSION}" + (f"-arctic{ARCTIC_VERSION}" if getattr(self, "arctic", None) else "") + (
+            f"-flat{flattownmod.VERSION}" if flattownmod.ON else "") + (f"-fab{fabdemmod.RELEASE}" if FABDEM else "")
         # (made with the opt-in Canadian lidar, the settings page's Experimental switch: BNE_LIDARBC's own files and
         # its bias, BNE_HRDEM_NEAR's whole HRDEM. Their tiles apart: off, the mirror's tiles as before)
         hk += ("b" if getattr(self, "lidarbc", None) is not None else "") + \
@@ -1439,7 +1458,104 @@ class Dem:
         return None
 
     def _make_tile(self, key):
-        return self._arctic(key, self._hongkong(key, self._canada(key, self._make_tile0(key))))
+        return self._flat(key, self._arctic(key, self._hongkong(key, self._canada(key, self._fab(key,
+                                                                                            self._make_tile0(key))))))
+
+    # --- BeamNG.Earth-RU: FABDEM (fabdem.py) as the ground where Mapterhorn has no lidar ---------------------------------
+    def _coarse12(self, x, y):
+        """Has Mapterhorn nothing deeper than z12 under z12 tile (x, y) (none of its four z13 children)?"""
+        # (Mapterhorn's coverage index alone: nothing downloaded to tell)
+        try:
+            return not any(self._listed(GLOBAL_ZOOM + 1, 2 * x + i, 2 * y + j) for i in (0, 1) for j in (0, 1))
+        except Exception:
+            return False
+
+    def _fab(self, key, a):
+        """z12 tile key's heights a replaced by FABDEM's ground where Mapterhorn has no lidar under it (every deeper
+        tile there is made from this one: _from_ground12); the sea (Mapterhorn's exact 0) and FABDEM's gaps keep a."""
+        z, x, y = key
+        if not FABDEM or a is None or z != GLOBAL_ZOOM:
+            return a
+        f = getattr(self, "fabdem", None)
+        if f is None:
+            f = self.fabdem = fabdemmod.Fabdem(self.cache_dir)
+        try:
+            if not self._coarse12(x, y):
+                return a
+            h = f.tile(z, x, y, wait_s=fabdemmod_wait())
+        except fabdemmod.NotCached:
+            self._count("fabdem:pending")
+            self._partial()
+            return a
+        except (netfetch.FetchError, OSError, ValueError, cogmod.CogError) as e:
+            self._count("fabdem:error")
+            self._partial()
+            log.debug("fabdem %s: %s", key, e)
+            return a
+        if h is None:
+            return a
+        out = np.where(np.isfinite(h) & (a != 0.0), h, a).astype(np.float32)
+        self._count("fabdem:tile")
+        with self._lock:
+            self.fab_served.add(key)
+        return out
+
+    # --- BeamNG.Earth-RU: the dense town's ground smoothed where the elevation is coarse (flattown.py, a stopgap) ----
+    def _tile_coarse(self, z, x, y):
+        """Is Mapterhorn's tile (z, x, y) only the coarse global model (no lidar tile of its own or above it, down to
+        GLOBAL_ZOOM)? Its z6 file list is too coarse for this (one entry over a city and a neighbour's lidar)."""
+        try:
+            if self._download(MAPTERHORN, z, x, y) is not None:
+                return False
+        except netfetch.FetchError:
+            return False
+        return self._deepest_lidar(z, x, y) is None
+
+    def _wc_classes(self, z, x, y, lat, lon):
+        """ESA WorldCover's classes at the points (round tile (z, x, y): its cell and the eight round it), or None."""
+        import mapcells
+        rasters = self._wc_rasters()
+        out = None
+        for dy in (-1, 0, 1):
+            for dx in (-1, 0, 1):
+                r = rasters.worldcover(mapcells.CellKey(z, x + dx, y + dy))
+                v = r.sample(lon, lat)
+                out = v if out is None else np.where(out == 0, v, out)
+        return None if out is None or not out.any() else out
+
+    def _wc_rasters(self):
+        r = getattr(self, "_wc", None)
+        if r is None:
+            import maprasters
+            r = self._wc = maprasters.Rasters(os.path.join(os.path.dirname(os.path.abspath(self.cache_dir)), "mapdata",
+                                                            "raw"), self.fetcher)
+        return r
+
+    def _flat(self, key, a):
+        z, x, y = key
+        if not flattownmod.ON or a is None or z != ARCTIC_MAX_ZOOM:
+            return a
+        try:
+            if not self._tile_coarse(z, x, y):
+                return a                    # (lidar there: the town's own ground)
+            ft = getattr(self, "_flattown", None)
+            if ft is None:
+                ft = self._flattown = flattownmod.FlatTown(lambda zz, xx, yy: self._load_tile((zz, xx, yy)),
+                                                           self._wc_classes)
+            m = arcticdemmod.MARGIN
+            la, lo = arcticdemmod.tile_lat_lon(z, x, y, TILE, m)
+            cls = self._wc_classes(z, x, y, la, lo)
+            if cls is None:
+                return a
+            out = ft.apply(z, x, y, a, cls == flattownmod.BUILT_CLASS, cls == flattownmod.WATER_CLASS, margin=m)
+        except (netfetch.FetchError, OSError, ValueError, cogmod.CogError) as e:
+            self._count("flattown:error")
+            self._partial()
+            log.debug("flattown %s: %s", key, e)
+            return a
+        if out is not a:
+            self._count("flattown:tile")
+        return out
 
     def _make_tile0(self, key):
         z, x, y = key

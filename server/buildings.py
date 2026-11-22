@@ -5060,6 +5060,10 @@ PARTS_COVER_MIN = 0.5           # share of the outline the parts cover (grid sam
 PARTS_COVER_SAMPLES = 400       # about this many samples inside an outline
 PARTS_COVER_MIN_H = 2.5         # m: an outline mapped lower than this is a base or an area, not drawn under its parts
 PARTS_GROUND_M = 0.5            # m: a part whose bottom is higher than this is off the ground
+# BeamNG.Earth-RU: a part whose bottom is at the outline's own top (within PARTS_REST_M, or above it) rests on the
+# outline: a cathedral mapped as its body's outline with only its drum, dome and lantern as parts (min_height at the
+# body's height) is not a structure with open gaps; without its outline the dome hung in the air.
+PARTS_REST_M = 1.0
 
 
 def parts_cover(outline, part_rings):
@@ -5084,11 +5088,14 @@ def parts_cover(outline, part_rings):
 def _outline_under_parts(at, bparts):
     """May a building drawn as its parts (bparts: [(ring, (own height, bottom) or None, ...)]) have its outline drawn
     under them where they cover too little of it: its own height (or levels) mapped, PARTS_COVER_MIN_H or more, and
-    no part off the ground."""
+    no part off the ground but those resting on its top (PARTS_REST_M)."""
     h, fl = at.get("height"), at.get("num_floors")
     own = (h is not None and np.isfinite(h) and h >= PARTS_COVER_MIN_H) or \
         (h is None or not np.isfinite(h)) and fl is not None and np.isfinite(fl) and fl >= 1
-    return bool(own) and all(p[1] is None or p[1][1] <= PARTS_GROUND_M for p in bparts)
+    if not own:
+        return False
+    top = float(h) if h is not None and np.isfinite(h) else float(fl) * FLOOR_M
+    return all(p[1] is None or p[1][1] <= PARTS_GROUND_M or p[1][1] >= top - PARTS_REST_M for p in bparts)
 
 
 @profile_step('Building site selection')

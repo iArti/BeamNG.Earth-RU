@@ -1265,6 +1265,11 @@ class MapData:
                     # clearances; and a build that takes the layer is not kept: _cell_collect)
                     f.__dict__["_bnge_fallback"] = time.monotonic()     # (when: STAND_IN_S)
                 if layer == "roads":
+                    import rupassages       # (BeamNG.Earth-RU: passages through buildings are ground roads)
+                    f = rupassages.apply(f)
+                if layer == "water":
+                    import rurapids         # (BeamNG.Earth-RU: rapids' water areas are the river's, not lakes)
+                    f = rurapids.apply(f)
                     f.__dict__["_bnge_gradesep"] = gradesep.hook(self, key)
                     f.__dict__["_bnge_neighbours"] = gradesep.neighbours_hook(self, key)
                 f.__dict__["_bnge_cell"] = (str(key), layer, json.dumps(self.versions(), sort_keys=True))

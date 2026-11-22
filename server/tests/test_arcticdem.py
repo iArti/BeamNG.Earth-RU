@@ -168,8 +168,13 @@ class Fake(arcticdem.ArcticDem):
     def built(self, z, x, y, size=arcticdem.TILE):
         return self._b
 
+    open_ground = 100.0     # the mosaic's open ground (above EGM2008) in every level cell; None: no open land
+
     def sparse_ground(self, z, x, y, size=arcticdem.BIAS_PX):
-        return getattr(self, "_sparse", None)
+        if self.open_ground is None:
+            return None
+        lat, lon = arcticdem.tile_lat_lon(z, x, y, 8)
+        return lat.ravel(), lon.ravel(), np.full(64, self.open_ground)
 
 
 KEY = (15, 18911, 9126)     # a z15 tile north of 60 N
@@ -216,6 +221,8 @@ class GroundTest(unittest.TestCase):
 
 
 class DemBlendTest(unittest.TestCase):
+    """Mapterhorn at 105 m; the mosaic's open ground at 100 m (above EGM2008, N = 18 m): the mosaic's ground is moved up
+    5 m to Mapterhorn's level, keeping its own shape (a 3 m ditch here)."""
     def _dem(self, arctic):
         d = demmod.Dem.__new__(demmod.Dem)
         d.arctic = arctic
@@ -223,33 +230,62 @@ class DemBlendTest(unittest.TestCase):
         d.stats = demmod.Counter()
         d._lock = demmod.threading.Lock()
         d._local = demmod.threading.local()
+        d._load_tile = lambda key: np.full((512, 512), 105.0, np.float32)     # Mapterhorn's tiles
+        d._make_tile0 = d._load_tile
+        d._canada = d._hongkong = lambda key, a: a
         return d
 
-    def test_blend_feathers_the_edge(self):
+    @staticmethod
+    def surface():
         s = np.full((512, 512), 118.0, np.float32)
+        s[:, 100:110] = 115.0                               # a ditch, 3 m deep
+        return s
+
+    def test_level_and_shape(self):
+        d = self._dem(Fake(self.surface()))
+        a = np.full((512, 512), 105.0, np.float32)
+        out = d._arctic(KEY, a)
+        self.assertAlmostEqual(float(out[256, 300]), 105.0, places=2)     # Mapterhorn's level ...
+        self.assertLess(float(out[256, 105]), 103.0)                       # ... the mosaic's ditch in it
+        self.assertIn(KEY, d.arctic_served)
+
+    def test_blend_feathers_the_edge(self):
+        s = self.surface()
         s[:, 256:] = np.nan                                  # the mosaic has the western half only
         d = self._dem(Fake(s))
         a = np.full((512, 512), 105.0, np.float32)
+        a[:, 256:] = 107.0                                   # (Mapterhorn a little higher in the east)
         out = d._arctic(KEY, a)
-        self.assertAlmostEqual(float(out[256, 10]), 100.0, places=3)     # deep inside: the mosaic's ground
-        self.assertAlmostEqual(float(out[256, 500]), 105.0, places=3)    # outside: Mapterhorn's
+        self.assertAlmostEqual(float(out[256, 500]), 107.0, places=3)    # outside: Mapterhorn's
         mid = out[256, 230:256]
         self.assertTrue(np.all(np.diff(mid) >= -1e-4))       # a slope between them, not a step
-        self.assertIn(KEY, d.arctic_served)
 
-    def test_far_tiles_moved_to_its_level(self):
-        f = Fake(np.full((512, 512), 118.0, np.float32))
+    def test_dense_town_keeps_mapterhorn(self):
+        built = np.ones((512, 512), bool)
+        d = self._dem(Fake(self.surface(), built=built))
+        a = np.full((512, 512), 105.0, np.float32)
+        out = d._arctic(KEY, a)
+        self.assertLess(float(np.abs(out[200:300, 50:450] - 105.0).max()), 0.01)   # no ditch from roof-high streets
+
+    def test_no_open_land_no_level(self):
+        f = Fake(self.surface())
+        f.open_ground = None
         d = self._dem(f)
         a = np.full((512, 512), 105.0, np.float32)
-        far = (14, KEY[1] >> 1, KEY[2] >> 1)
-        self.assertIs(d._arctic(far, a), a)                  # no open ground points: Mapterhorn's as it is
-        n = 2 ** 14
-        lat, lon = arcticdem.tile_lat_lon(14, far[1], far[2], 64)
-        f._sparse = (lat.ravel(), lon.ravel(), np.full(64 * 64, 100.0))
-        out = d._arctic(far, a)
-        self.assertLess(float(np.abs(out[100:400, 100:400] - 100.0).max()), 0.5)     # the near terrain's level
-        self.assertIn(far, d.arctic_served)
-        del n
+        self.assertIs(d._arctic(KEY, a), a)
+
+    def test_level_is_continuous_across_tiles(self):
+        f = Fake(self.surface())
+        values = {(0, 0): -5.0, (1, 0): -2.0, (0, 1): -4.0, (1, 1): -1.0}
+        f._cell_offset = lambda cx, cy, base_of: values[((cx - (KEY[1] >> 2)) % 2, (cy - (KEY[2] >> 2)) % 2)]
+        left = f.level_offset(*KEY, base_of=None)
+        right = f.level_offset(KEY[0], KEY[1] + 1, KEY[2], base_of=None)
+        self.assertLess(float(np.abs(left[:, -1] - right[:, 0]).max()), 0.05)
+
+    def test_far_tiles_untouched(self):
+        d = self._dem(Fake(self.surface()))
+        a = np.full((512, 512), 105.0, np.float32)
+        self.assertIs(d._arctic((14, KEY[1] >> 1, KEY[2] >> 1), a), a)
 
     def test_deeper_tiles_left_to_their_parent(self):
         d = self._dem(Fake(np.full((512, 512), 118.0, np.float32)))
@@ -262,25 +298,51 @@ class DemBlendTest(unittest.TestCase):
         self.assertIs(d._arctic((15, 18911, 10500), a), a)               # ~55 N: no mosaic
         self.assertIs(self._dem(None)._arctic(KEY, a), a)
 
-    def test_bytes_not_on_disk_keep_mapterhorn_and_are_fetched_after(self):
-        """The build path never waits on PGC's bucket: what is not on disk yet is fetched in the background, the tile
-        keeps Mapterhorn's heights (and is not mirrored: made again once the bytes are there)."""
-        calls = []
+    def _slow(self, fetch_s, arrives=True):
+        """A mosaic whose bytes are not on disk until a fetch of fetch_s seconds (arrives: then they are)."""
+        import threading
+        import time
+        state = {"on_disk": False, "calls": []}
+        s = np.full((512, 512), 118.0, np.float32)
 
         class Slow(Fake):
-            def surface(self, *a, disk=False, **k):
-                calls.append(disk)
-                if disk:
+            def surface(self, *a, disk=False, margin=0, **k):
+                state["calls"].append(disk)
+                if disk and not state["on_disk"]:
                     raise arcticdem.NotCached("not yet")
-                return None
-        f = Slow(None)
+                if not disk:
+                    time.sleep(fetch_s)
+                    state["on_disk"] = arrives
+                    return None
+                got = np.pad(s, margin, mode="edge") if margin else s.copy()
+                return got, np.isfinite(got)
+        return Slow(s), state
+
+    def test_missing_bytes_fetched_within_the_wait(self):
+        """Bytes not on disk: the build fetches them and waits (WAIT_S); they come in time, the tile has the ground."""
+        f, state = self._slow(0.05)
         d = self._dem(f)
         a = np.full((512, 512), 105.0, np.float32)
-        self.assertIs(d._arctic(KEY, a), a)
+        out = d._arctic(KEY, a)
+        self.assertAlmostEqual(float(out[256, 256]), 105.0, places=3)      # (at Mapterhorn's level)
+        self.assertEqual(state["calls"], [True, False, True])        # disk, fetched, disk again
+        self.assertEqual(f.stats["waited"], 1)
+
+    def test_a_slow_fetch_keeps_mapterhorn_and_goes_on(self):
+        """Past WAIT_S the tile keeps Mapterhorn's heights (and is not mirrored: made again later); the fetch goes on,
+        and the next build has the ground."""
+        from unittest import mock
+        f, state = self._slow(0.4)
+        d = self._dem(f)
+        a = np.full((512, 512), 105.0, np.float32)
+        with mock.patch.object(arcticdem, "WAIT_S", 0.05):
+            self.assertIs(d._arctic(KEY, a), a)
         self.assertTrue(d._local.partial)
-        f._warm_pool.shutdown(wait=True)
-        self.assertEqual(calls, [True, False])          # once from the disk, once fetched in the background
         self.assertEqual(f.stats["pending"], 1)
+        f._warm_pool.shutdown(wait=True)
+        self.assertTrue(state["on_disk"])
+        d._arctic(KEY, a)
+        self.assertIn(KEY, d.arctic_served)
 
     def test_failure_keeps_mapterhorn(self):
         class Broken(Fake):

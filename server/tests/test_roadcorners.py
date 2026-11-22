@@ -85,6 +85,19 @@ class PavementCornerTest(unittest.TestCase):
             self.assertEqual(len(curved(chunks)), 4)            # edge lines along the four arcs (US: secondary)
             self.assertEqual(len(curved(chunks, DECAL)), 4)     # and the gravel edge along them
 
+    def test_stand_in_asphalt_is_flat_grey(self):
+        """A stand-in photo (simple) paints its asphalt in the flat grey: a beige photo round the street (Sentinel-2's
+        10 m in a town) gave it a beige tone until the finished photo came."""
+        f = crossing()
+        beige = np.zeros((257, 257, 3), np.uint8)
+        beige[:] = (150, 135, 110)
+        full = surface.photo_roads(beige, FRAME, -32.0, -32.0, 64.0, [f])
+        quick = surface.photo_roads(beige, FRAME, -32.0, -32.0, 64.0, [f], simple=True)
+        flat_rgb = np.array(surface.PHOTO_ROAD_RGBA["paved"][:3], float)
+        self.assertLess(np.abs(quick[128, 60].astype(float) - flat_rgb).max(), 2.0, "the flat grey on the road")
+        self.assertGreater(np.ptp(full[128, 60].astype(float)), np.ptp(quick[128, 60].astype(float)),
+                           "(the finished photo keeps some of the photo's warmth)")
+
     def test_material_photo_and_asphalt_mask_fill_the_corner(self):
         f = crossing()      # secondaries 8 m wide: each corner's arc of 12 m round (16, 16), the old corner (4, 4)
         e, n = np.meshgrid(np.arange(-32.0, 32.01, 0.25), np.arange(-32.0, 32.01, 0.25))

@@ -30,8 +30,9 @@ From surface to ground (tile()):
    water and in shadow), and the sea (Mapterhorn's exact 0) stays the sea.
 
 dem.py blends the result into its z15 tiles with a feathered edge (hrdem.feather), as for HRDEM, and moves its
-z12-z14 tiles to the same level (sparse_ground). The build path reads the mosaic from the disk only: what is missing
-is fetched in the background and used by the next build of the place (_from_disk).
+z12-z14 tiles to the same level (sparse_ground). A build waits at most WAIT_S for the mosaic's bytes it lacks, then
+keeps Mapterhorn's heights while the fetch goes on for the next build of the place (_from_disk);
+tools/precache_arcticdem.py fetches an area ahead.
 
     a = ArcticDem(dem_cache_dir, fetcher)
     got = a.tile(z, x, y, base)   # None, or (heights float32 [512, 512] above EGM2008, valid bool [512, 512])
@@ -47,6 +48,8 @@ from collections import OrderedDict
 import numpy as np
 
 import cog as cogmod
+import dmath
+import dnp
 import netfetch
 import rangeread
 
@@ -55,7 +58,7 @@ log = logging.getLogger("earthd.arcticdem")
 SOURCE = "arcticdem"                    # the data credits' id (credits.py) and the block cache's folder
 # What ground() makes: raise it with every change to its output. dem.py's decoded mirror and the road plans kept
 # across runs (revisit.switches_key) are keyed by it, so nothing built on an older ground is read back.
-GROUND_VERSION = 8         # 3: distant tiles moved to its level; 2: the seen ground filled (1: canopy subtracted)
+GROUND_VERSION = 12         # 3: distant tiles moved to its level; 2: the seen ground filled (1: canopy subtracted)
 RELEASE = "v4.1-2m"
 BASE = "https://pgc-opendata-dems.s3.us-west-2.amazonaws.com/arcticdem/mosaics/v4.1/"
 FILE_URL = BASE + "2m/{folder}/{name}_2m_v4.1_dem.tif"
@@ -74,7 +77,8 @@ LATTICE_M = 2.0                 # the mosaic's pixel: finer tile pixels are not 
 # full 2 m level is four times the download and the decoding of a first visit, in every process making the tile
 READ_PX_M = 4.0
 MAX_LEVEL = 6                   # 2 m * 2^6 = 128 m: the coarsest overview
-TILE_CACHE_BYTES = 32 * 1024 * 1024    # decoded mosaic blocks kept (per process)
+COGS_KEPT = 16                  # open mosaic files' headers kept (per process)
+TILE_CACHE_BYTES = 8 * 1024 * 1024     # decoded mosaic blocks kept (per process: ~20 server processes, memory-bound)
 CORNERS_FILE = "arcticdem_geoid_z10.json"   # the geoid's corners computed (beside EGM2008)
 GEOID_Z = 10                    # the geoid height's grid (its corners evaluated, bilinear between)
 CANOPY_Z = 14                   # canopy and land cover are read per z14 cell (maprasters' unit)
@@ -92,15 +96,27 @@ LOW_WINDOW_M = 30.0             # in built-up areas only the ground within LOW_M
 LOW_M = 1.0                     # ... counts as seen (streets and yards between houses, not their roofs)
 RAISED_M = 3.0                  # the surface this far over Mapterhorn's ground (lined up) is an object, not ground
 RAISED_GROW_M = 4.0             # ... and so is the ground this close to it (its walls' slope in the stereo model)
-FILL_SIGMAS_M = (8.0, 24.0, 72.0, 216.0)    # the fill's scales (m), finest first
+# the fill's scales (m), finest first: no wider than a tile's margin sees (3 sigma within MARGIN px at z15's 1.2 m), so
+# neighbouring tiles fill alike at their edges; past their reach Mapterhorn's shape at the level offset (level_offset)
+FILL_SIGMAS_M = (8.0, 24.0, 48.0)
 FILL_SUPPORT = 0.08             # a scale serves a pixel when this share of its neighbourhood is open ground
 SMOOTH_M = 2.0                  # the stereo model's speckle (m, Gaussian sigma) smoothed out of the result
+# The mosaic's ground is moved to Mapterhorn's level, measured on LEVEL_Z cells (level_offset), so it can be left out
+# anywhere (the dense town, a first visit before its bytes are in) without a step; Mapterhorn's distant tiles stay.
+LEVEL_Z = 13
+# In the dense town the stereo model has no streets (a street between blocks is a few of its pixels wide and reads at
+# the roofs' height: hills along a main street): its weight falls from 1 to 0 as the built-up share round a pixel
+# (Gaussian, DENSE_SIGMA_M) goes from DENSE_LO to DENSE_HI
+DENSE_SIGMA_M = 60.0
+DENSE_LO, DENSE_HI = 0.45, 0.75
 MAX_DIFF_M = 50.0               # a pixel this far from Mapterhorn's height is a blunder
-MARGIN = 64                     # px of the neighbouring tiles each tile is made with (cut after)
-WARM_WORKERS = 2                # background fetches of the mosaic at a time (per process)
+MARGIN = 128                     # px of the neighbouring tiles each tile is made with (cut after)
+WARM_WORKERS = 4                # fetches of the mosaic at a time (per process)
+# How long a build waits for the mosaic's bytes it lacks before it keeps Mapterhorn's heights (the fetch goes on).
+WAIT_S = float(os.environ.get("BNE_ARCTIC_WAIT_S", "15"))
 WARM_QUEUE = 64                 # tiles waiting for theirs at most (more: asked again by a later build)
-TILE_LAYERS = 16                # tiles' canopy / built-up grids kept (1 MB each at most; a tile reads its 3x3)
-CELL_RASTERS = 16              # z14 canopy / land-cover rasters kept (the nine tiles round one read the same few)
+TILE_LAYERS = 9                 # tiles' canopy / built-up grids kept (1 MB each at most; a tile reads its 3x3)
+CELL_RASTERS = 9               # z14 canopy / land-cover rasters kept (the nine tiles round one read the same few)
 # The distant tiles (z12-z14) keep Mapterhorn's shape but are moved to the mosaic's ground level (sparse_ground; dem.py
 # _shift_to); otherwise the near terrain lies several metres below them, with a step where they meet
 BIAS_PX = 64                    # the grid the overview is read on ...
@@ -118,11 +134,11 @@ _LON0 = math.radians(-45.0)
 
 
 def _t(phi):
-    s = np.sin(phi)
-    return np.tan(np.pi / 4 - phi / 2) / ((1 - _E * s) / (1 + _E * s)) ** (_E / 2)
+    s = dnp.sin(phi)
+    return dnp.tan(np.pi / 4 - phi / 2) / dnp.power((1 - _E * s) / (1 + _E * s), _E / 2)
 
 
-_MC = math.cos(_LAT_TS) / math.sqrt(1 - (_E * math.sin(_LAT_TS)) ** 2)
+_MC = dmath.cos(_LAT_TS) / math.sqrt(1 - (_E * dmath.sin(_LAT_TS)) * (_E * dmath.sin(_LAT_TS)))
 _TC = float(_t(_LAT_TS))
 
 
@@ -132,7 +148,7 @@ def polar_xy(lat, lon):
     phi = np.radians(np.asarray(lat, np.float64))
     lam = np.radians(np.asarray(lon, np.float64))
     rho = _A * _MC * _t(phi) / _TC
-    return rho * np.sin(lam - _LON0), -rho * np.cos(lam - _LON0)
+    return rho * dnp.sin(lam - _LON0), -rho * dnp.cos(lam - _LON0)
 
 
 def file_of(x, y):
@@ -171,22 +187,22 @@ def tile_lat_lon(z, x, y, size=TILE, margin=0):
     i = (np.arange(-margin, size + margin) + 0.5) / size
     e = size + 2 * margin
     lon = (x + i) / n * 360.0 - 180.0
-    lat = np.degrees(np.arctan(np.sinh(np.pi * (1 - 2 * (y + i) / n))))
+    lat = np.degrees(dnp.arctan(dnp.sinh(np.pi * (1 - 2 * (y + i) / n))))
     return np.broadcast_to(lat[:, None], (e, e)), np.broadcast_to(lon[None, :], (e, e))
 
 
 def covers(z, x, y):
     """Whether tile (z, x, y) reaches north of MIN_LAT (the only place the mosaic is asked)."""
     n = 2 ** z
-    north = math.degrees(math.atan(math.sinh(math.pi * (1 - 2 * y / n))))
+    north = math.degrees(dmath.atan(dmath.sinh(math.pi * (1 - 2 * y / n))))
     return north > MIN_LAT
 
 
 def pixel_m(z, y, size=TILE):
     """Ground size (m) of a pixel of tile row y at zoom z (at its centre latitude)."""
     n = 2 ** z
-    lat = math.atan(math.sinh(math.pi * (1 - 2 * (y + 0.5) / n)))
-    return 40075016.686 * math.cos(lat) / n / size
+    lat = dmath.atan(dmath.sinh(math.pi * (1 - 2 * (y + 0.5) / n)))
+    return 40075016.686 * dmath.cos(lat) / n / size
 
 
 GAUSS_DIRECT_SIGMA = 4.0       # px: wider blurs are made on a grid shrunk to keep the kernel this wide
@@ -224,7 +240,7 @@ def _gauss_direct(a, sigma):
     if sigma < 0.3:
         return np.asarray(a, np.float32)
     r = max(1, int(round(3 * sigma)))
-    k = np.exp(-0.5 * (np.arange(-r, r + 1) / sigma) ** 2)
+    k = dnp.exp(-0.5 * dnp.sq(np.arange(-r, r + 1) / sigma))
     k = (k / k.sum()).astype(np.float32)
     a = np.asarray(a, np.float32)
     p = np.pad(a, ((r, r), (0, 0)), mode="edge")
@@ -276,7 +292,7 @@ def min_filter(a, w):
     return out
 
 
-def seen(h, canopy, built, ok, px_m, base=None):
+def seen(h, canopy, built, ok, px_m, base=None, off=None):
     """Where the mosaic's surface is the ground: open land, in built-up areas only its low points, and nowhere it
     stands RAISED_M over base (Mapterhorn's tile: GLO-30 with its buildings and small stands already taken out,
     dsmground) once the two are lined up (the median offset over the rest). The last is what takes out a building wider
@@ -290,24 +306,27 @@ def seen(h, canopy, built, ok, px_m, base=None):
         s &= ~near | low
     if base is not None and s.any():
         d = h - base
-        off = float(np.median(d[s]))
+        if off is None:             # (the level offset where known: the same on both sides of a tile's edge)
+            off = np.float32(np.median(d[s]))
         raised = ok & ((d - off) > RAISED_M)
         if raised.any():
             s &= ~grow(raised, RAISED_GROW_M / px_m)
     return s
 
 
-def ground(h, canopy, built, ok, base, px_m):
+def ground(h, canopy, built, ok, base, px_m, off=None):
     """The ground under surface h (above EGM2008): h itself where it is seen (seen()), elsewhere filled from the seen
     ground around (normalised convolution, the finest of FILL_SIGMAS_M with FILL_SUPPORT), past its reach base moved
-    to the seen ground's level; never above h; the speckle smoothed. Pure."""
-    s = seen(h, canopy, built, ok, px_m, base)
+    to the seen ground's level (off: the level offset on h's pixels, level_offset; None: the seen ground's median
+    offset); never above h; the speckle smoothed. Pure."""
+    s = seen(h, canopy, built, ok, px_m, base, off)
     if not s.any():
         return None
     sv = np.where(s, h, 0.0).astype(np.float32)
     sw = s.astype(np.float32)
-    off = float(np.median((h - base)[s]))
-    fill = (base + np.float32(off)).astype(np.float32)          # past every scale's reach: Mapterhorn's shape
+    if off is None:
+        off = np.float32(np.median((h - base)[s]))
+    fill = (base + off).astype(np.float32)                      # past every scale's reach: Mapterhorn's shape
     # coarse to fine, each scale blended over the coarser ones by its support (a hard switch between scales leaves a
     # step: a seam line through a forest)
     out = fill.copy()
@@ -371,7 +390,7 @@ class Geoid:
             return False
         n = 2 ** GEOID_Z
         for cx, cy in missing:
-            lat = math.degrees(math.atan(math.sinh(math.pi * (1 - 2 * cy / n))))
+            lat = math.degrees(dmath.atan(dmath.sinh(math.pi * (1 - 2 * cy / n))))
             lon = cx / n * 360.0 - 180.0
             self._corners[(cx, cy)] = float(model.field(lat, lon, 0.0).geoid)
         del model
@@ -445,12 +464,13 @@ class ArcticDem:
         self.geoid = geoid if geoid is not None else Geoid(os.path.join(root, "gravity"))
         self._cogs = OrderedDict()          # (name, level, disk only) -> Cog, or None
         self._disk = _DiskOnly(fetcher)     # the build path's reads: from the disk only (NotCached otherwise)
-        self._warming = set()               # tiles whose mosaic bytes are being fetched in the background
+        self._warming = {}                  # tile key -> the Future fetching its mosaic bytes
         self._warm_pool = None
         self._lock = threading.Lock()
         self._tiles = cogmod.TileCache(TILE_CACHE_BYTES)
         self._cell_rasters = OrderedDict()
         self._tile_layers = OrderedDict()
+        self._offsets = {}                  # LEVEL_Z cell -> the mosaic's open ground less Mapterhorn's (m), or None
         self.stats = {"tiles": 0, "empty": 0, "geoid:egm2008": 0, "geoid:offset": 0, "dropped_px": 0}
 
     # --- the mosaic -------------------------------------------------------------------------------
@@ -461,6 +481,15 @@ class ArcticDem:
                 if self._rasters is None:
                     self._rasters = maprasters.Rasters(self._raw_dir, self.fetcher)
         return self._rasters
+
+    def clear_memory(self):
+        """Drop the decoded blocks and the kept rasters (Dem.clear_memory: budget's shed under memory pressure)."""
+        with self._tiles._lock:
+            self._tiles._d.clear()
+            self._tiles.bytes = 0
+        with self._lock:
+            self._cell_rasters.clear()
+            self._tile_layers.clear()
 
     def _cog(self, name, level, disk=False):
         key = (name, level, disk)
@@ -483,7 +512,7 @@ class ArcticDem:
                 raise
         with self._lock:
             self._cogs[key] = c
-            while len(self._cogs) > 64:
+            while len(self._cogs) > COGS_KEPT:
                 self._cogs.popitem(last=False)
         return c
 
@@ -494,7 +523,7 @@ class ArcticDem:
             return None
         lat, lon = tile_lat_lon(z, x, y, size, margin)
         px, py = polar_xy(lat, lon)
-        want = max(0, min(MAX_LEVEL, int(math.floor(math.log2(max(pixel_m(z, y, size), min_px) / LATTICE_M)))))
+        want = max(0, min(MAX_LEVEL, int(math.floor(dmath.log2(max(pixel_m(z, y, size), min_px) / LATTICE_M)))))
         out = np.zeros(lat.shape, np.float32)
         ok = np.zeros(lat.shape, bool)
         cx = np.floor(px / SUB_M).astype(np.int64)
@@ -645,10 +674,14 @@ class ArcticDem:
         b = self.built(z, x, y)
         return None if b is None else b.astype(np.float32)
 
-    def tile(self, z, x, y, base):
-        """Ground heights above EGM2008 on tile (z >= CANOPY_Z) and their validity, or None where the mosaic has
-        nothing. base: the tile's Mapterhorn heights (the datum fallback, the blunder check, the sea). Network
-        failures raise netfetch.FetchError: the caller keeps its own heights (never a surface model with its trees)."""
+    def tile(self, z, x, y, base, base_of=None, base_near=None):
+        """Ground heights on tile (z >= CANOPY_Z) and their validity, or None where the mosaic has nothing (or, with
+        base_of, where it cannot be lined up). base: the tile's Mapterhorn heights (the datum fallback, the blunder
+        check, the sea, the dense town's ground). base_of(z, x, y): Mapterhorn's tiles, for the level (level_offset):
+        the ground is moved to Mapterhorn's level, so it meets its tiles without a step wherever the mosaic is left out.
+        base_near(z, x, y): the neighbouring tiles' heights as base is (the margins round it: an edge held there made
+        each tile's fill differ at its edge). Network failures raise netfetch.FetchError: the caller keeps its own
+        heights."""
         if z < CANOPY_Z:
             raise ValueError("ArcticDEM ground is made for tiles of z14 and deeper")
         # everything on the tile with MARGIN pixels of its neighbours round it (the fill and the smoothing see across
@@ -658,7 +691,11 @@ class ArcticDem:
         if got is None:
             return None
         h, ok = got
-        base = np.pad(base, m, mode="edge")
+        if base_near is not None:
+            around = self._around(lambda zz, xx, yy: base if (xx, yy) == (x, y) else base_near(zz, xx, yy), z, x, y, m)
+            base = around if around is not None else np.pad(base, m, mode="edge")
+        else:
+            base = np.pad(base, m, mode="edge")
         ok &= base != 0.0                           # the sea stays the sea
         if not ok[m:-m, m:-m].any():
             return None
@@ -688,44 +725,136 @@ class ArcticDem:
         if far.any():
             ok &= ~far
             self._count("dropped_px", int(far.sum()))
-        g = ground(h, canopy, built, ok, base, px_m) if ok.any() else None
+        off = None
+        if base_of is not None and ok.any():
+            off = self.level_offset(z, x, y, base_of, margin=m)
+            if off is None:
+                self._count("unlevelled")
+                return None
+        g = ground(h, canopy, built, ok, base, px_m, off) if ok.any() else None
         self._count("tiles")
         if g is not None:
-            g, ok = g[m:-m, m:-m], ok[m:-m, m:-m]
+            # the dense town: the mosaic's weight down where most of the ground round is built up (a street between
+            # blocks is a few stereo pixels wide and reads at their roofs' height: the stereo model has no street
+            # there); Mapterhorn's ground (its buildings already taken out, dsmground) there instead
+            bd = gauss(built.astype(np.float32), DENSE_SIGMA_M / px_m) if built is not None else None
+            g, ok, base = g[m:-m, m:-m], ok[m:-m, m:-m], base[m:-m, m:-m]
+            wd = 1.0 if bd is None else np.clip((DENSE_HI - bd[m:-m, m:-m]) / (DENSE_HI - DENSE_LO), 0.0, 1.0)
+            if off is not None:
+                g = g - off[m:-m, m:-m]
+            g = (base * (1.0 - wd) + g * wd).astype(np.float32)
         if g is None or not ok.any():
             self._count("empty")
             return None
         return np.where(ok, g, 0.0).astype(np.float32), ok
 
+    # --- the level: the mosaic's ground moved to Mapterhorn's ---------------------------------------------------------
+    def _cell_offset(self, cx, cy, base_of):
+        """The mosaic's open ground less Mapterhorn's on LEVEL_Z cell (cx, cy) (the median over sparse_ground's points),
+        or None where it has too few. Kept per process. NotCached propagates (the bytes are being fetched)."""
+        key = (cx, cy)
+        with self._lock:
+            if key in self._offsets:
+                return self._offsets[key]
+        v = None
+        got = self.sparse_ground(LEVEL_Z, cx, cy)
+        if got is not None:
+            lat, lon, h = got
+            b = np.asarray(base_of(LEVEL_Z, cx, cy), np.float32)
+            n = 2 ** LEVEL_Z
+            fx = ((lon + 180.0) / 360.0 * n - cx) * b.shape[1] - 0.5
+            fy = ((1 - dnp.arcsinh(dnp.tan(np.radians(lat))) / math.pi) / 2 * n - cy) * b.shape[0] - 0.5
+            c = np.clip(np.round(fx).astype(np.int64), 0, b.shape[1] - 1)
+            r = np.clip(np.round(fy).astype(np.int64), 0, b.shape[0] - 1)
+            bv = b[r, c]
+            keep = bv != 0.0                    # (not the sea)
+            if keep.sum() >= 16:
+                v = float(np.median(h[keep] - bv[keep]))
+        with self._lock:
+            self._offsets[key] = v
+            while len(self._offsets) > 4096:
+                self._offsets.pop(next(iter(self._offsets)))
+        return v
+
+    def level_offset(self, z, x, y, base_of, size=TILE, margin=0):
+        """The offset (m) to take off the mosaic's ground on tile (z, x, y)'s pixels: the LEVEL_Z cells' offsets
+        (_cell_offset), bilinear between their centres, a cell without one taking its neighbours' mean. A pure function
+        of the position (every tile reads the same cells: no step at a tile's edge). None when none of the cells round
+        has one (no open land in the dense town: the tile keeps Mapterhorn's heights)."""
+        f = 2.0 ** (LEVEL_Z - z)
+        i = (np.arange(-margin, size + margin) + 0.5) / size
+        gx, gy = (x + i) * f - 0.5, (y + i) * f - 0.5        # in cell units, 0 at a cell's centre
+        cx0, cy0 = int(math.floor(gx.min())), int(math.floor(gy.min()))
+        cx1, cy1 = int(math.floor(gx.max())) + 1, int(math.floor(gy.max())) + 1
+        grid = {}
+        for cy in range(cy0 - 1, cy1 + 2):
+            for cx in range(cx0 - 1, cx1 + 2):
+                grid[(cx, cy)] = self._cell_offset(cx, cy, base_of)
+        known = [v for v in grid.values() if v is not None]
+        if not known:
+            return None
+        c = np.zeros((cy1 - cy0 + 1, cx1 - cx0 + 1))
+        for j, cy in enumerate(range(cy0, cy1 + 1)):
+            for k, cx in enumerate(range(cx0, cx1 + 1)):
+                v = grid[(cx, cy)]
+                if v is None:
+                    near = [grid[(cx + a, cy + b)] for a in (-1, 0, 1) for b in (-1, 0, 1)
+                            if grid.get((cx + a, cy + b)) is not None]
+                    v = float(np.mean(near)) if near else float(np.mean(known))
+                c[j, k] = v
+        u, v = gx - cx0, gy - cy0
+        iu = np.clip(np.floor(u).astype(np.int64), 0, max(0, c.shape[1] - 2))
+        iv = np.clip(np.floor(v).astype(np.int64), 0, max(0, c.shape[0] - 2))
+        if c.shape[1] == 1:
+            c = np.hstack([c, c])
+        if c.shape[0] == 1:
+            c = np.vstack([c, c])
+        fu, fv = np.clip(u - iu, 0, 1), np.clip(v - iv, 0, 1)
+        top = c[iv][:, iu] * (1 - fu)[None, :] + c[iv][:, iu + 1] * fu[None, :]
+        bot = c[iv + 1][:, iu] * (1 - fu)[None, :] + c[iv + 1][:, iu + 1] * fu[None, :]
+        return (top * (1 - fv)[:, None] + bot * fv[:, None]).astype(np.float32)
+
     def _from_disk(self, args):
-        """surface(**args) from the bytes on disk; where some are missing, NotCached is raised and they are fetched in
-        the background (WARM_WORKERS at a time), so the next build of the place has them. The build path never waits on
-        PGC's bucket (_DiskOnly)."""
+        """surface(**args): from the bytes on disk; where some are missing, they are fetched (WARM_WORKERS at a time)
+        and the build waits for them up to WAIT_S, then reads them from the disk. Past that, NotCached: the tile keeps
+        Mapterhorn's heights and the fetch goes on, so the next build of the place has them (PGC's bucket can be slow:
+        the build never waits longer than WAIT_S on it)."""
         try:
             return self.surface(disk=True, **args)
         except NotCached:
             key = tuple(sorted(args.items()))
             with self._lock:
-                start = key not in self._warming and len(self._warming) < WARM_QUEUE
-                if start:
-                    self._warming.add(key)
+                fut = self._warming.get(key)
+                if fut is None and len(self._warming) < WARM_QUEUE:
                     if self._warm_pool is None:
                         from concurrent.futures import ThreadPoolExecutor
                         self._warm_pool = ThreadPoolExecutor(WARM_WORKERS, thread_name_prefix="arcticdem-warm")
-            if start:
-                self._warm_pool.submit(self._warm, key, args)
+                    fut = self._warming[key] = self._warm_pool.submit(self._warm, key, args)
+            if fut is not None and WAIT_S > 0:
+                from concurrent.futures import TimeoutError as _Timeout
+                try:
+                    if fut.result(timeout=WAIT_S):
+                        self._count("waited")
+                        return self.surface(disk=True, **args)
+                except _Timeout:
+                    pass
+                except NotCached:       # (fetched, but not all of it: the next build)
+                    pass
             self._count("pending")
             raise
 
     def _warm(self, key, args):
+        """Fetch what surface(**args) reads; True when it got it."""
         try:
             self.surface(**args)
             self._count("warmed")
+            return True
         except Exception as e:          # (offline, the host down: asked again by the next build that needs it)
             log.debug("arcticdem warm %s: %s: %s", key, type(e).__name__, e)
+            return False
         finally:
             with self._lock:
-                self._warming.discard(key)
+                self._warming.pop(key, None)
 
     def sparse_ground(self, z, x, y, size=BIAS_PX):
         """Ground points for lining a distant tile up with the near terrain (dem.py's bias, as for HRDEM): the

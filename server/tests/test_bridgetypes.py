@@ -217,6 +217,21 @@ class SpanTest(unittest.TestCase):
         z = np.array([p[2] for b in beams for p in b[:2]])
         self.assertLess(z.max(), 200.0)
 
+    def test_span_no_longer_than_the_bridge(self):
+        # a record with a length and no span (Wikidata's short canal bridges): the water under it is no longer its span
+        canal = staticmethod(lambda xy: np.abs(xy[:, 0]) < 22)
+        info = {"type": bt.ARCH_ANY, "span": 0.0, "length": 18.8, "src": "wd"}
+        self.assertEqual(bt.structure_members([deck(-150.0, 150.0, z=3.0)], info, self.flat, canal.__func__),
+                         ([], []))
+        beams, _ = bt.structure_members([deck(-400.0, 400.0, z=40.0)], {**info, "length": 500.0}, self.flat, self.wet)
+        self.assertTrue(beams)
+
+    def test_masonry_arch_is_plain(self):
+        stone = Outline((-160, -10, 160, 10), {"man_made": "bridge", "bridge:structure": "arch", "material": "stone"})
+        self.assertIsNone(bt.chain_structure(FRAME, [deck()], None, [stone]))
+        steel = Outline((-160, -10, 160, 10), {"man_made": "bridge", "bridge:structure": "arch"})
+        self.assertEqual(bt.chain_structure(FRAME, [deck()], None, [steel])["type"], bt.ARCH_ANY)
+
     def test_suspension_and_stayed_towers(self):
         for kind, share in ((bt.NBI_SUSPENSION, bt.SUSP_TOWER), (bt.NBI_STAYED, bt.STAYED_TOWER)):
             beams, _ = bt.structure_members([deck(-600.0, 600.0, z=50.0)], {"type": kind, "span": 0.0, "src": "osm"},

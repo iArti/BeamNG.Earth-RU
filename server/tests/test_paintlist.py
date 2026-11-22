@@ -150,6 +150,10 @@ class PaintParityTest(unittest.TestCase):
 
     def setUp(self):
         paintlist.clear()
+        # (BeamNG.Earth-RU: a stand-in's flat asphalt, surface.STANDIN_FLAT_KINDS, is the fork's own; the reference
+        # paints upstream's toned stand-in, so the parity is checked without it: test_roadcorners checks the flat one)
+        flat, sf.STANDIN_FLAT_KINDS = sf.STANDIN_FLAT_KINDS, ()
+        self.addCleanup(setattr, sf, "STANDIN_FLAT_KINDS", flat)
 
     def test_every_step_byte_identical(self):
         painted = {}

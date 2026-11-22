@@ -11228,8 +11228,10 @@ class Connection:
                 if self.sea_sent is None or self.sea_sent[0] != aid or self.sea_sent[1] != msg:
                     self.sea_sent = (aid, msg)
                     self.send({"type": "sea", "anchorId": aid, "tiles": msg[0], "rivers": msg[1], "shores": msg[2]})
+                    _log_water_sent(frame, x, y, tiles, rivers, complete)
             except Exception as e:      # offline, no map data: no water tiles
-                log.debug("sea tiles: %s: %s", type(e).__name__, e)
+                # (BeamNG.Earth-RU: a failed plan sends no water at all, so it is worth a warning)
+                log.warning("sea tiles: %s: %s", type(e).__name__, e)
             finally:
                 self.sea_busy = False
         self.spawn(run())
@@ -12820,6 +12822,20 @@ def raise_open_files():
             log.info("open files limit: %d -> %d", soft, want)
     except (ValueError, OSError) as e:
         log.warning("open files limit not raised: %s", e)
+
+
+def _log_water_sent(frame, x, y, tiles, rivers, complete):
+    """BeamNG.Earth-RU: what the game was sent of the water round the player (x, y): tiles, Rivers, the nearest River
+    node (distance, its surface z and the player's ground... the DEM there), so a place without water can be told
+    apart: nothing planned, or planned under the ground."""
+    best = None
+    for r in rivers:
+        for nx, ny, nz, nw, nd in r.nodes:
+            d = math.hypot(nx - x, ny - y)
+            if best is None or d < best[0]:
+                best = (d, nz, nw, nd, r.kind)
+    near = "no River" if best is None else "nearest River node %.0f m off, z %.2f, width %.0f, depth %.1f (%s)" % best
+    log.info("water sent: %d tiles, %d Rivers%s; %s", len(tiles), len(rivers), "" if complete else " (partial)", near)
 
 
 def prune_own_caches(cache_dir, started=None):

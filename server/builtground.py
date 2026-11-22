@@ -25,6 +25,9 @@ ON = os.environ.get("BNE_BUILT_GROUND", "1") != "0"
 APRON_M = 2.5
 PASSAGE_M = 4.0                 # gaps between buildings up to this wide closed when looking for enclosed yards
 YARD_MAX_M2 = 1500.0            # enclosed yards up to this area are paved (a well courtyard; a block garden is not)
+# The paving's tone (surface.PHOTO_ROAD_TONE's row): mostly the flat pavement grey, a little of the photo's own (its pixels
+# by a wall are the roof's): a low share and saturation cap, no light band
+GROUND_TONE = (55.0, 125.0, 0.05, 0.3, 12.0, 215.0, 0.0, 0.0, 0.0)
 GREEN = 12                      # 2 G - R - B at least: the photo's greenery (lawns, trees), left as it is
 YARD_GRID_M = 2.0               # the yards are found on a grid this coarse (m per cell)
 AO_M = 3.0
@@ -164,7 +167,7 @@ def photo_built(rgb, frame, x0, y0, size, feats_list):
     radius = max(1, int(round(surface.PHOTO_TONE_RADIUS_M * w / size)))
     out = fast._ef.paint_cover_toned(np.ascontiguousarray(base, np.uint8), np.ascontiguousarray(paved, np.float32),
                                      np.array(surface.PHOTO_ROAD_RGBA["paved"], np.float32),
-                                     np.array(surface.PHOTO_ROAD_TONE["paved"], np.float32), radius,
+                                     np.array(GROUND_TONE, np.float32), radius,
                                      surface.PHOTO_TONE_SAMPLE_LUMA, surface.PHOTO_TONE_SAMPLE_SAT,
                                      surface.PHOTO_TONE_GREEN)
     return np.clip(np.asarray(out, np.float32) * shadow[..., None], 0, 255).astype(np.uint8)

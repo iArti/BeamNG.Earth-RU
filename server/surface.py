@@ -531,7 +531,16 @@ PHOTO_ROAD_TONE = {"dirt": (70.0, 150.0, 0.45, 0.6, 12.0, 0.0, 0.0, 0.0, 0.0),
                    "cobble": (80.0, 150.0, 0.22, 0.75, 12.0, 0.0, 0.0, 0.0, 0.0),
                    "concrete": (70.0, 205.0, 0.12, 0.8, 12.0, 215.0, 0.0, 0.0, 0.0),
                    "paved": (55.0, 135.0, 0.14, 0.75, 12.0, 215.0, 150.0, 205.0, 0.11)}
-PHOTO_ROADS_MAX_TEXEL = 2.0     # m per texel: coarser far tiles keep the photo's own roads (far, under a pixel wide)
+# BeamNG.Earth-RU: asphalt greyer where the photo round a road is coarse. In a city seen at Sentinel-2's 10 m the pixels
+# by a street are its buildings' roofs as much as its asphalt, and the paved tone came out beige: its saturation cap
+# lowered (a pale neutral concrete keeps its light band).
+PHOTO_ROAD_TONE["paved"] = (55.0, 135.0, 0.08, 0.75, 12.0, 215.0, 150.0, 205.0, 0.11)
+# BeamNG.Earth-RU: a stand-in photo (photo_roads simple: the block's quick photo, 2 m texels, shown until its own is
+# drawn) paints its asphalt in the flat PHOTO_ROAD_RGBA grey, none of the photo's tone. Its tone came from the coarse
+# imagery under it: where that is Sentinel-2's 10 m a street's pixels are its roofs and pavements as much as its asphalt,
+# and the roads showed beige until the finished photo turned them grey.
+STANDIN_FLAT_KINDS = ("paved",)
+PHOTO_ROADS_MAX_TEXEL = 2.0   # m per texel: coarser far tiles keep the photo's own roads (far, under a pixel wide)
 PHOTO_ROAD_EDGE_M = 0.2         # m the photo's asphalt reaches past the drawn edge, under the edge decal's inner sliver (its
                                 # antialiased rim left a pale hair between the edge line and the decal)
 

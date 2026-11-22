@@ -38,6 +38,8 @@ import staging
 log = logging.getLogger("earthd.seacarve")
 
 VERSION = 20                # (20: no river beds carved along underground rivers, riverlines.underground)
+# BeamNG.Earth-RU: rapids' water areas made rivers (rurapids.py): the rasters' folder apart from upstream's
+VERSION = f"{VERSION}{__import__('rurapids').TAG}"
 SEA_E = 0.0                 # m: the sea surface (the DEMs' heights are above mean sea level)
 DEPTH_SLOPE = 0.15          # floor depth per metre from the shoreline (1 : 6.7)
 DEPTH_CAP = 6.0             # m: the floor's depth away from the shore without bathymetry (Chesapeake mean

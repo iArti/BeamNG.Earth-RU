@@ -1015,7 +1015,7 @@ class PartsTest(unittest.TestCase):
         P = bld.build(items)[0]
         self.assertAlmostEqual(P[:, 2][P[:, 2] < 90.5].max(), 90.0, delta=0.01)
 
-    def _items(self, part_rect, part_bottom=np.nan, height=10.0):
+    def _items(self, part_rect, part_bottom=np.nan, height=10.0, part_top=5.0):
         import geodesy
         f = geodesy.EnuFrame(59.42, 24.79)
 
@@ -1025,7 +1025,7 @@ class PartsTest(unittest.TestCase):
             return np.stack([lo, la], 1)
         b = Feats(["B"], [ll(-100, -125, 200, 250)], **{"class": ["retail"], "height": [height], "has_parts": [1.0],
                                                          "min_height": [np.nan]})
-        parts = Feats(["p1"], [ll(*part_rect)], building_id=["B"], height=[5.0], min_height=[part_bottom],
+        parts = Feats(["p1"], [ll(*part_rect)], building_id=["B"], height=[part_top], min_height=[part_bottom],
                       num_floors=[np.nan], min_floor=[np.nan])
         return bld.tile_buildings(f, -256, -256, 256, 256, [b], lambda la, lo: np.zeros(np.shape(la)),
                                   part_layers=[parts])
@@ -1052,6 +1052,15 @@ class PartsTest(unittest.TestCase):
         items = self._items((60, 60, 21, 22), part_bottom=3.0)
         self.assertEqual(len(items), 1, "the part alone")
         self.assertEqual(len(self._items((60, 60, 21, 22), height=1.0)), 1, "(an outline mapped as a base: its part)")
+
+    def test_parts_resting_on_the_outline_keep_it(self):
+        """A body mapped as the outline (height 22) with only its dome as a part from 22 m up: the outline under it,
+        not the dome alone in the air."""
+        items = self._items((60, 60, 21, 22), part_bottom=22.0, height=22.0, part_top=47.0)
+        tops = sorted(round(s.height + (s.min_h or 0.0)) for s, _, _ in items)
+        self.assertEqual(tops, [22, 47], "the body and the dome on it")
+        self.assertEqual(len(self._items((60, 60, 21, 22), part_bottom=12.0, height=22.0, part_top=47.0)), 1,
+                         "(a part inside the outline's height: a structure in parts, as before)")
 
     def _dome(self, num_floors, part_rect=(-6, -6, 12, 12)):
         """A 60 x 40 m building, height 54 to its lantern, with a dome part mapped without a height."""

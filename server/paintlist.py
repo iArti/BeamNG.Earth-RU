@@ -47,6 +47,7 @@ BOUNDS_ROUND_M = 512.0      # (roadcorners.BOUNDS_ROUND_M: one corner group per 
 _LOCK = threading.Lock()
 _SETS = OrderedDict()       # key -> _Set
 _STYLE = [None, None]       # (constants, earthfast.PaintStyle)
+_STYLE_STANDIN = [None, None]   # BeamNG.Earth-RU: a stand-in photo's (surface.STANDIN_FLAT_KINDS flat)
 
 
 def available():
@@ -58,22 +59,28 @@ def available():
         return False
 
 
-def style():
-    """The earthfast.PaintStyle of surface's paint constants (made again if a constant changed)."""
+def style(standin=False):
+    """The earthfast.PaintStyle of surface's paint constants (made again if a constant changed). standin
+    (BeamNG.Earth-RU): a stand-in photo's, surface.STANDIN_FLAT_KINDS in their flat colour, none of the photo's tone."""
     import surface as s
+    flat = tuple(getattr(s, "STANDIN_FLAT_KINDS", ())) if standin else ()
     c = ([s.PHOTO_TONE_RADIUS_M, *s.PHOTO_TONE_SAMPLE_LUMA, s.PHOTO_TONE_SAMPLE_SAT, s.PHOTO_TONE_GREEN,
           s.ISLAND_MIN_GREEN, s.ISLAND_LAWN_SHARE, *s.ISLAND_GRASS, *s.ISLAND_LAWN, s.LAWN_GREEN, s.FARM_ROW_M,
           s.FARM_FURROW_M, s.FARM_MIX, *s.FARM_SOIL] + [v for _, col in s.GOLF_PHOTO for v in col])
-    key = (tuple(c), tuple(s.PHOTO_ROAD_RGBA.items()), tuple(s.PHOTO_ROAD_TONE.items()))
-    got = _STYLE
+    key = (tuple(c), tuple(s.PHOTO_ROAD_RGBA.items()), tuple(s.PHOTO_ROAD_TONE.items()), flat)
+    slot = _STYLE_STANDIN if standin else _STYLE
+    got = slot
     if got[0] != key:
         fast.require(NATIVE, "paint lists")
         colors = np.array([s.PHOTO_ROAD_RGBA[k] for k in s.PHOTO_ROAD_RGBA], np.float32)
         tone = np.array([s.PHOTO_ROAD_TONE[k] for k in s.PHOTO_ROAD_RGBA], np.float32)
+        for j, k in enumerate(s.PHOTO_ROAD_RGBA):
+            if k in flat:
+                tone[j, 3] = 0.0        # (share 0: the flat colour)
         if list(s.PHOTO_ROAD_RGBA).index("paved") != 4 or len(s.GOLF_PHOTO) != 4:
             raise ValueError("paintlist: the native paint expects paved as the fifth road kind and four golf layers")
-        _STYLE[:] = [key, fast._ef.PaintStyle(colors, tone, [float(v) for v in c])]
-        got = _STYLE
+        slot[:] = [key, fast._ef.PaintStyle(colors, tone, [float(v) for v in c])]
+        got = slot
     return got[1]
 
 
@@ -671,8 +678,8 @@ def paint(rgb, frame, x0, y0, size, roads, lots=(), urban=None, widths=None, pad
         if not simple:
             kw["islands"] = s.part(("islands",) + g, lambda: _build_islands(v, g))
             kw["corners"] = s.corners(x0, y0, size, roads)
-    return fast._ef.paint_photo(np.ascontiguousarray(rgb, np.uint8), float(x0), float(y0), float(size), style(),
-                                has_roads=has_roads, simple=bool(simple), **kw)
+    return fast._ef.paint_photo(np.ascontiguousarray(rgb, np.uint8), float(x0), float(y0), float(size),
+                                style(standin=bool(simple)), has_roads=has_roads, simple=bool(simple), **kw)
 
 
 def road_segments(frame, x0, y0, size, w, h, roads, urban=None, widths=None):

@@ -17,6 +17,9 @@ import math
 
 import numpy as np
 
+import dmath
+import dnp
+
 VERSION = "ru-sidewalks-v1"         # the road specs' cache key carries it (roads._road_specs_kept)
 STREETS = {"residential", "tertiary", "secondary", "primary", "unclassified", "living_street", "trunk"}
 STEP_M = 10.0
@@ -51,7 +54,7 @@ def coverage(street, segs, step=STEP_M):
     if len(street) < 2 or not len(segs):
         return 0.0, 0.0
     d = np.diff(street, axis=0)
-    seg_len = np.hypot(d[:, 0], d[:, 1])
+    seg_len = dnp.hypot(d[:, 0], d[:, 1])
     total = float(seg_len.sum())
     if total < 1.0:
         return 0.0, 0.0
@@ -65,18 +68,18 @@ def coverage(street, segs, step=STEP_M):
     dirs = d[k] / np.maximum(seg_len[k], 1e-9)[:, None]
     a, b = segs[:, :2], segs[:, 2:]
     ab = b - a
-    ab_len = np.hypot(ab[:, 0], ab[:, 1])
+    ab_len = dnp.hypot(ab[:, 0], ab[:, 1])
     ab_dir = ab / np.maximum(ab_len, 1e-9)[:, None]
-    cos_min = math.cos(math.radians(MAX_ANGLE_DEG))
+    cos_min = dmath.cos(math.radians(MAX_ANGLE_DEG))
     left = right = 0
     for p, u in zip(pts, dirs):
         ap = p - a
-        s = np.clip((ap * ab).sum(1) / np.maximum(ab_len ** 2, 1e-9), 0.0, 1.0)
+        s = np.clip((ap * ab).sum(1) / np.maximum(ab_len * ab_len, 1e-9), 0.0, 1.0)
         near = a + ab * s[:, None]
         v = near - p
-        dist = np.hypot(v[:, 0], v[:, 1])
-        par = np.abs(ab_dir @ u) >= cos_min
-        abreast = np.abs(v @ u) <= ALONG_MAX_M          # (beside the sample, not past a line's end ahead or behind)
+        dist = dnp.hypot(v[:, 0], v[:, 1])
+        par = np.abs((ab_dir * u).sum(1)) >= cos_min
+        abreast = np.abs((v * u).sum(1)) <= ALONG_MAX_M          # (beside the sample, not past a line's end ahead or behind)
         ok = par & abreast & (dist >= SIDE_MIN_M) & (dist <= SIDE_MAX_M)
         if not ok.any():
             continue
@@ -113,7 +116,10 @@ def _apply(feats):
     if not walk_ids:
         return
     lat0 = float(np.mean(feats.lonlat[:, 1]))
-    kx, ky = 111320.0 * math.cos(math.radians(lat0)), 110574.0
+    import europewalks
+    if europewalks.enabled() and europewalks.country_for(float(np.mean(feats.lonlat[:, 0])), lat0) is not None:
+        return              # (upstream's European street edges replace a guessed walk by a mapped one side by side)
+    kx, ky = 111320.0 * dmath.cos(math.radians(lat0)), 110574.0
 
     def xy(ll):
         return np.column_stack([ll[:, 0] * kx, ll[:, 1] * ky])
