@@ -14005,9 +14005,14 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
                       pts, lon) for fid, sp, pts, lon in roads]
     mapped_walks = []
     european_walks = walks is not None and europewalks.enabled()
-    if european_walks:
+    if walks is not None:
+        if european_walks:
+            raw_mapped = europewalks.mapped_walks(frame, cells, near)
+        else:
+            import rusidewalks
+            raw_mapped = rusidewalks.mapped_walks(frame, cells, near, country=country, skip_fids=seen)
         # Use only the drawable parts to replace inferred paths.
-        for fid, line, style in europewalks.mapped_walks(frame, cells, near):
+        for fid, line, style in raw_mapped:
             clear = [(p[:, :2], sp.width / 2 + style.width / 2) for _, sp, p, _ in roads]
             for run in cut_outside(line, clear + list(walk_cuts), .5, min_piece=1.):
                 mapped_walks.append((fid, run, style))
@@ -15643,6 +15648,8 @@ def write_tile(out_dir, vfs_dir, aid, tx, ty, chunks, walks=None, road_mesh=None
         import buildings
         x0, y0, _, _ = tile_bbox(tx, ty)
         meshes = bld[0] if isinstance(bld[0], list) else [bld[0]]
+        if not meshes:
+            data["bldNone"] = True       # custom models can keep lean building colliders without procedural visuals
         for k, mesh in enumerate(meshes[:BLD_PARTS_MAX]):   # under the engine's 16-bit index limit each
             what = "bld" if k == 0 else f"bld{k + 1}"
             shape = f"bld_{aid}_{tx}_{ty}.cdae" if k == 0 else f"bld_{aid}_{tx}_{ty}_{k + 1}.cdae"

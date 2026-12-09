@@ -85,5 +85,49 @@ class ApplyTest(unittest.TestCase):
         self.assertEqual(tags[2], "")               # a park path beside it is not its sidewalk
 
 
+class MappedWalksTest(unittest.TestCase):
+    def _layer(self):
+        import mapgeom
+        lines = [line(0), line(9), line(18), line(27), line(36), line(45)]
+        f0 = Feats(
+            lines,
+            ["footway", "footway", "path", "cycleway", "footway", "residential"],
+            ["sidewalk", "", "", "", "crossing", ""],
+        )
+        f0.attrs["osm_surface"] = np.array(["paving_stones", "", "gravel", "", "", "asphalt"], dtype=object)
+        return mapgeom.Features(
+            layer="roads",
+            ids=np.array(["sw1", "park1", "trail1", "bike1", "xing1", "road1"], dtype=object),
+            kind=f0.kind,
+            part_off=f0.part_off.astype(np.int32),
+            ring_off=f0.ring_off.astype(np.int32),
+            coord_off=f0.coord_off.astype(np.int32),
+            lonlat=f0.lonlat,
+            attrs=f0.attrs,
+            rules={},
+        )
+
+    def test_ru_draws_sidewalks_paths_and_cycleways(self):
+        import geodesy
+        frame = geodesy.EnuFrame(60.0, 30.0)
+        f = self._layer()
+        got = rusidewalks.mapped_walks(frame, [f], (-500.0, -500.0, 500.0, 500.0), country="RU")
+        by_id = {fid: style for fid, _, style in got}
+        self.assertEqual(set(by_id), {"sw1", "park1", "trail1", "bike1"})
+        self.assertEqual(by_id["sw1"].surface, "pavers")
+        self.assertEqual(by_id["park1"].surface, "light_asphalt")
+        self.assertEqual(by_id["trail1"].surface, "gravel")
+        self.assertEqual(by_id["bike1"].surface, by_id["park1"].surface)
+
+    def test_non_ru_and_skip_fids(self):
+        import geodesy
+        frame = geodesy.EnuFrame(60.0, 30.0)
+        f = self._layer()
+        self.assertEqual(rusidewalks.mapped_walks(frame, [f], (-500.0, -500.0, 500.0, 500.0), country="US"), [])
+        self.assertEqual(rusidewalks.mapped_walks(frame, [f], (-500.0, -500.0, 500.0, 500.0), country="DE"), [])
+        got = rusidewalks.mapped_walks(frame, [f], (-500.0, -500.0, 500.0, 500.0), country="RU", skip_fids={"bike1"})
+        self.assertNotIn("bike1", {fid for fid, _, _ in got})
+
+
 if __name__ == "__main__":
     unittest.main()

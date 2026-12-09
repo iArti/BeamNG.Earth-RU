@@ -1358,6 +1358,8 @@ def _roads_tile_cached(aid, lat, lon, zoom, tx, ty, out_dir, vfs_dir, sidewalks,
     import revisit
     import roads as roadsmod      # (ROADS_IN_GROUND: a helper's per-client setting, init())
     import threedmr
+    import ruhouses
+    import rusidewalks
     de = ()                         # (the German junction signs on near Germany: the border data in use too)
     if de_junctions:
         import designs
@@ -1366,6 +1368,8 @@ def _roads_tile_cached(aid, lat, lon, zoom, tx, ty, out_dir, vfs_dir, sidewalks,
                     bool(buildings), bool(left_hand), bool(mph), None if q is None else float(q), bool(gas_stations),
                     _md_versions(bool(buildings)), float(buried), lamp_region, country,
                     pole_profile, threedmr.FEATURE_VERSION, threedmr.local_signature(os.path.dirname(out_dir)),
+                    *(ruhouses.cache_key(geodesy.EnuFrame(lat, lon), roadsmod_tile_bbox(tx, ty)) if buildings else ()),
+                    *(("ruwalks", rusidewalks.VERSION),) if str(country or "").upper() == "RU" else (),
                     *_radar_key(), bool(towns_on), roadwear.wear_key(wear, lat), bool(roadsmod.ROADS_IN_GROUND),
                     *_surf_tags(geodesy.EnuFrame(lat, lon), *roadsmod_tile_bbox(tx, ty)),
                     _nyc_key(geodesy.EnuFrame(lat, lon), roadsmod_tile_bbox(tx, ty)) if buildings else None,
@@ -2371,6 +2375,8 @@ def _geo_content_key(key, zoom, buildings, left_hand, mph, gas_stations, buried,
     import revisit
     import threedmr
     import geotiles
+    import ruhouses
+    import rusidewalks
     z, gx, gy = geotiles.parse(key)
     tile = geotiles.geobox(gx, gy, z)
     # The stale-generation lookup reuses these same parts with an older code ID. Superseded slab
@@ -2384,6 +2390,8 @@ def _geo_content_key(key, zoom, buildings, left_hand, mph, gas_stations, buried,
                        _md_versions(bool(buildings)) if md is None else md, float(buried), lamp_region, country,
                        GEO_SKIN_MARGIN_M,
                        pole_profile, threedmr.FEATURE_VERSION, threedmr.local_signature(models_dir), *_radar_key(),
+                       *(ruhouses.cache_key(tile.frame, tile.box) if buildings else ()),
+                       *(("ruwalks", rusidewalks.VERSION),) if str(country or "").upper() == "RU" else (),
                        bool(towns_on), roadwear.wear_key(wear, _geo_lat(key)), *_surf_tags(tile.frame, *tile.box[:4]),
                        # (the ground rules: rules, the server's own when it asks, earthd.Server.geo_content_key)
                        ("rules", _ground_rules() if rules is None else rules),
@@ -3986,7 +3994,7 @@ def base_photo(lat, lon, x0, y0, size, px, tex, buildings, rock_zoom, path, cach
         if roadsmod.ROADS_IN_GROUND:          # (earthd.Server.write_base)
             try:
                 rgb = surfacemod.paint_square(rgb, frame, x0, y0, size, getattr(_s, "surface", None), _s.widths,
-                                              pending=pending)
+                                              pending=pending, imagery=getattr(_s, "imagery", None))
             except Exception as e:      # the photo stays as it is
                 log.info("base photo: roads: %s", e)
         try:            # (earthd.Server.write_base)
@@ -4203,7 +4211,7 @@ def _far_tile_(aid, lat, lon, tile, zoom, q, ref_zoom, with_sink, layout, tex, m
         if surfacemod.far_photo_roads(tile.size, px):
             try:
                 paint = surfacemod.square_paint_layers(frame, *sq, px, px, _paint_surface(), _s.widths,
-                                                       pads=tex.get("pads") or ())
+                                                       pads=tex.get("pads") or (), imagery=getattr(_s, "imagery", None))
             except Exception as e:
                 log.debug("road faces of %s: %s", tile.key, e)
         n = rgb.write(tex["path"], rock, imagerymod.FAR_SRGB, paint=paint)
@@ -4220,7 +4228,8 @@ def _far_tile_(aid, lat, lon, tile, zoom, q, ref_zoom, with_sink, layout, tex, m
             import surface as surfacemod
             # (the server's pads with the job; a helper's: none. The far pool's processes had no Surface, and the
             # textures made here went without their roads painted in)
-            rgb = surfacemod.paint_square(rgb, frame, *sq, _paint_surface(), _s.widths, pads=tex.get("pads") or ())
+            rgb = surfacemod.paint_square(rgb, frame, *sq, _paint_surface(), _s.widths, pads=tex.get("pads") or (),
+                                          imagery=getattr(_s, "imagery", None))
         except Exception as e:
             log.debug("road faces of %s: %s", tile.key, e)
     if mask:                            # (earthd.Server.write_road_mask)
@@ -4259,7 +4268,8 @@ def far_paint(lat, lon, x0, y0, size, rgb, pads):
     if surf is None:
         return rgb, 0, 0
     with revisit.scope() as b:
-        out = surfacemod.paint_square(rgb, geodesy.EnuFrame(lat, lon), x0, y0, size, surf, _s.widths, pads=pads or ())
+        out = surfacemod.paint_square(rgb, geodesy.EnuFrame(lat, lon), x0, y0, size, surf, _s.widths, pads=pads or (),
+                                      imagery=getattr(_s, "imagery", None))
     # (incomplete without a count of its own: a fault of a thread no scope covers, this process's Surface fetching in
     # the background meanwhile; told as one)
     return out, b.n if b.complete or b.n or b.lidar else 1, b.lidar

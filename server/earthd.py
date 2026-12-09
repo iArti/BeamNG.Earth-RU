@@ -5500,7 +5500,7 @@ class Server:
             if roadsmod.ROADS_IN_GROUND and not quick:      # the carriageways in the ground (surface.photo_roads)
                 try:
                     rgb = surfacemod.paint_square(rgb, anchor.frame, x0, y0, size, self.surface, self.road_widths,
-                                                  pending=pending)
+                                                  pending=pending, imagery=self.imagery)
                 except Exception as e:      # the photo stays as it is
                     log.info("base photo %s: roads: %s", (anchor.id, cx, cy), e)
             stamps.append(("roads", time.perf_counter()))
@@ -6735,7 +6735,8 @@ class Server:
                 sq = imagerymod.gutter_square(x, y, node.size, px)
                 layers = None
                 try:
-                    layers = surfacemod.square_paint_layers(anchor.frame, *sq, px, px, self.surface, self.road_widths)
+                    layers = surfacemod.square_paint_layers(anchor.frame, *sq, px, px, self.surface, self.road_widths,
+                                                            imagery=self.imagery)
                 except Exception as e:
                     log.debug("road faces of %s: %s", node.key, e)
                 self.write_road_mask(anchor, node, px, texture)
@@ -6799,7 +6800,8 @@ class Server:
                     return out
                 except Exception as e:      # (a pool in trouble: painted here)
                     log.debug("road faces of %s in a far-tile process: %s: %s", tile.key, type(e).__name__, e)
-            return surfacemod.paint_square(rgb, anchor.frame, *sq, self.surface, self.road_widths)
+            return surfacemod.paint_square(rgb, anchor.frame, *sq, self.surface, self.road_widths,
+                                           imagery=self.imagery)
         except Exception as e:          # the photo as it is
             log.debug("road faces of %s: %s", tile.key, e)
             return rgb
@@ -10957,9 +10959,9 @@ class Connection:
                                               low_roads_xy=low_roads if seatilesmod.LOW_ROADS_ON else None)
                              + seatilesmod.plan_lakes(frame, x, y, lambda la, lo: sea.lake_at(la, lo, False),
                                                       lake_ground))
-                    def carved(la, lo):     # the river beds' level (seacarve), NaN elsewhere
-                        lv = sea.water(la, lo, wait=False)[1]
-                        return np.where(sea.outline_at(la, lo), lv, np.nan)
+                    def carved(la, lo):     # the carved river beds' level (only where bed depth > 0.35 m), NaN elsewhere
+                        d, lv = sea.water(la, lo, wait=False)[:2]
+                        return np.where(sea.outline_at(la, lo) & (d > 0.35), lv, np.nan)
                     rivers = riverlinesmod.plan(frame, x, y, cell_water, tiled,
                                                 lambda la, lo: dem.sample(la, lo, riverlinesmod.DEM_ZOOM),
                                                 sea.outline_at, level_at=carved, road_clear=road_clear())

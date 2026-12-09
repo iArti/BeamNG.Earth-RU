@@ -551,6 +551,9 @@ class Dem:
             # mosaic's ground, ~1.2 m pixels for its 2 m; made again per z16 tile it is 4x the work, and the road
             # planners read z16)
             return a
+        # Never overwrite national lidar (Finland, Norway, Sweden, Iceland, Alaska, Canada) with stereo ArcticDEM.
+        if hasattr(self, "fetcher") and not self._tile_coarse(z, x, y):
+            return a
         try:
             got = self.arctic.tile(z, x, y, a, base_of=lambda zz, xx, yy: self._load_tile((zz, xx, yy)),
                                    base_near=lambda zz, xx, yy: self._hongkong(
@@ -1395,7 +1398,10 @@ class Dem:
             return a
         f = getattr(self, "fabdem", None)
         if f is None:
-            f = self.fabdem = fabdemmod.Fabdem(self.cache_dir)
+            with self._lock:
+                f = getattr(self, "fabdem", None)
+                if f is None:
+                    f = self.fabdem = fabdemmod.Fabdem(self.cache_dir)
         try:
             if not self._coarse12(x, y):
                 return a
@@ -1429,24 +1435,60 @@ class Dem:
         return self._deepest_lidar(z, x, y) is None
 
     def _wc_classes(self, z, x, y, lat, lon):
-        """ESA WorldCover's classes at the points (round tile (z, x, y): its cell and the eight round it), or None."""
-        import mapcells
+        """ESA WorldCover's classes at the points (single window over the points' bounding box), or None."""
         rasters = self._wc_rasters()
-        out = None
-        for dy in (-1, 0, 1):
-            for dx in (-1, 0, 1):
-                r = rasters.worldcover(mapcells.CellKey(z, x + dx, y + dy))
-                v = r.sample(lon, lat)
-                out = v if out is None else np.where(out == 0, v, out)
-        return None if out is None or not out.any() else out
+        box = (float(np.min(lon)), float(np.min(lat)), float(np.max(lon)), float(np.max(lat)))
+
+        class _Box:
+            __slots__ = ("_b",)
+
+            def __init__(self, b):
+                self._b = b
+
+            def bounds(self):
+                return self._b
+
+        r = rasters.worldcover(_Box(box))
+        out = r.sample(lon, lat)
+        return None if not out.any() else out
 
     def _wc_rasters(self):
+        arctic = getattr(self, "arctic", None)
+        if arctic is not None:
+            return arctic.rasters()
         r = getattr(self, "_wc", None)
         if r is None:
             import maprasters
-            r = self._wc = maprasters.Rasters(os.path.join(os.path.dirname(os.path.abspath(self.cache_dir)), "mapdata",
-                                                            "raw"), self.fetcher)
+            with self._lock:
+                r = getattr(self, "_wc", None)
+                if r is None:
+                    r = self._wc = maprasters.Rasters(
+                        os.path.join(os.path.dirname(os.path.abspath(self.cache_dir)), "mapdata", "raw"), self.fetcher)
         return r
+
+    def _wc_tile_around(self, z, x, y, margin):
+        """WorldCover classes (uint8 [TILE+2*margin, TILE+2*margin]) from ArcticDem's shared uint8 tile cache."""
+        arctic = getattr(self, "arctic", None)
+        if arctic is None or not hasattr(arctic, "_wc_tile"):
+            la, lo = arcticdemmod.tile_lat_lon(z, x, y, TILE, margin)
+            return self._wc_classes(z, x, y, la, lo)
+        n = 2 ** z
+        e = TILE + 2 * margin
+        out = np.zeros((e, e), np.uint8)
+        any_ = False
+        spans = ((-1, slice(TILE - margin, TILE), slice(0, margin)),
+                 (0, slice(0, TILE), slice(margin, margin + TILE)),
+                 (1, slice(0, margin), slice(margin + TILE, e)))
+        for dy, sy, ty in spans:
+            yy = y + dy
+            if not (0 <= yy < n):
+                continue
+            for dx, sx, tx in spans:
+                a = arctic._wc_tile(z, (x + dx) % n, yy)
+                if a is not None:
+                    any_ = True
+                    out[ty, tx] = a[sy, sx]
+        return out if any_ else None
 
     def _flat(self, key, a):
         z, x, y = key
@@ -1457,11 +1499,13 @@ class Dem:
                 return a                    # (lidar there: the town's own ground)
             ft = getattr(self, "_flattown", None)
             if ft is None:
-                ft = self._flattown = flattownmod.FlatTown(lambda zz, xx, yy: self._load_tile((zz, xx, yy)),
-                                                           self._wc_classes)
+                with self._lock:
+                    ft = getattr(self, "_flattown", None)
+                    if ft is None:
+                        ft = self._flattown = flattownmod.FlatTown(lambda zz, xx, yy: self._load_tile((zz, xx, yy)),
+                                                                   self._wc_classes)
             m = arcticdemmod.MARGIN
-            la, lo = arcticdemmod.tile_lat_lon(z, x, y, TILE, m)
-            cls = self._wc_classes(z, x, y, la, lo)
+            cls = self._wc_tile_around(z, x, y, m)
             if cls is None:
                 return a
             out = ft.apply(z, x, y, a, cls == flattownmod.BUILT_CLASS, cls == flattownmod.WATER_CLASS, margin=m)

@@ -15,7 +15,7 @@ import json
 import numpy as np
 
 RIVER_WATER = ("rapids",)   # OSM water=* values of a river's own areas that Overture calls plain "water"
-TAG = "ru1"                 # in seacarve's folder name (its rasters are made from the classes)
+TAG = "ru2"                 # in seacarve's folder name (ru2: wide flat rivers on FABDEM/ArcticDEM)
 
 
 def _rapids(tags):

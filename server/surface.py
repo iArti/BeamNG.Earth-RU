@@ -950,7 +950,7 @@ def far_photo_roads(size, px):
     return roadsmod.ROADS_IN_GROUND and imagery.gutter_square(0, 0, size, px)[2] / px <= PHOTO_ROADS_MAX_TEXEL
 
 
-def paint_square(rgb, frame, x0, y0, size, surface, widths=None, simple=False, pending=None, pads=None):
+def paint_square(rgb, frame, x0, y0, size, surface, widths=None, simple=False, pending=None, pads=None, imagery=None):
     """photo_roads for a ground photo over [x0, x0 + size]² of frame with the roads of surface's cached cells (a
     Surface; never waits); as it was when its texels are coarser than PHOTO_ROADS_MAX_TEXEL or no cell is cached.
     Crop rows are painted first (photo_fields: dirt furrows, the photo left between them; a dirt road is left bare,
@@ -960,11 +960,12 @@ def paint_square(rgb, frame, x0, y0, size, surface, widths=None, simple=False, p
     simple: the carriageways alone (a stand-in photo). pads: the gas station pads [(lat, lon)] (the server's, handed
     to a far-tile process with the square); None: the surface's own (_square_pads)."""
     h, w = rgb.shape[:2]
-    layers = square_paint_layers(frame, x0, y0, size, w, h, surface, widths, simple, pending, pads)
+    layers = square_paint_layers(frame, x0, y0, size, w, h, surface, widths, simple, pending, pads, imagery=imagery)
     return rgb if layers is None else layers.paint(np.asarray(rgb, np.uint8))
 
 
-def square_paint_layers(frame, x0, y0, size, w, h, surface, widths=None, simple=False, pending=None, pads=None):
+def square_paint_layers(frame, x0, y0, size, w, h, surface, widths=None, simple=False, pending=None, pads=None,
+                        imagery=None):
     """Native paint inputs for the square, or None when there is nothing to paint."""
     if surface is None or size / max(w, 1) > PHOTO_ROADS_MAX_TEXEL:
         return None
@@ -980,7 +981,7 @@ def square_paint_layers(frame, x0, y0, size, w, h, surface, widths=None, simple=
     pavement = _photo_pavement(surface, frame, x0, y0, size, widths, w, h, pending) if roads else None
     layers = paintlist.prepare(frame, x0, y0, size, roads, lots, getattr(surface, "urban", None), widths,
                                pads or (), simple=simple, pavement=pavement)
-    if not simple:
+    if not simple and builtground.allowed(frame, x0, y0, size, imagery=imagery):
         buildings = _square_buildings(frame, x0, y0, size, surface)
         if buildings:
             return builtground.BuildingPaint(layers, frame, x0, y0, size, buildings)
@@ -1438,7 +1439,7 @@ def _name_only_squares(feats):
     if tags is None:
         return out
     for i, t in enumerate(tags.tolist()):
-        if not t:
+        if not t or (isinstance(t, str) and "place" not in t):
             continue
         try:
             d = json.loads(t) if isinstance(t, str) else dict(t)

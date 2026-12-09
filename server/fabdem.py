@@ -66,29 +66,36 @@ def tile_url(lat_sw, lon_sw):
 
 
 class _LocalFile:
-    """A fetcher serving byte ranges of a local file (rangeread.RemoteFile reads the downloaded tile through it)."""
+    """Direct byte-range reader over a downloaded local GeoTIFF (no block-cache duplication on disk)."""
 
     def __init__(self, path):
         self.path = path
         self.size = os.path.getsize(path)
+        self._lock = threading.Lock()
+        self._fp = open(path, "rb")
 
-    def miss_alive(self, marker, url):
-        return False
+    def read(self, start, end, kind="demand"):
+        a = max(0, int(start))
+        b = min(self.size, int(end))
+        if b <= a:
+            return b""
+        with self._lock:
+            if self._fp is None:
+                self._fp = open(self.path, "rb")
+            self._fp.seek(a)
+            return self._fp.read(b - a)
 
-    def get(self, url, kind="demand", headers=None, **k):
-        rng = (headers or {}).get("Range", "")
-        a, b = 0, self.size - 1
-        if rng.startswith("bytes="):
-            s, _, e = rng[6:].partition("-")
-            a = int(s or 0)
-            b = min(self.size - 1, int(e)) if e else self.size - 1
-        with open(self.path, "rb") as f:
-            f.seek(a)
-            body = f.read(b - a + 1)
-        return netfetch.Response(206, body, {"content-range": f"bytes {a}-{a + len(body) - 1}/{self.size}"})
+    def close(self):
+        with self._lock:
+            if self._fp is not None:
+                try:
+                    self._fp.close()
+                except OSError:
+                    pass
+                self._fp = None
 
-    def __getattr__(self, name):        # (anything else a fetcher has: nothing to do for a local file)
-        return lambda *a, **k: None
+    def __del__(self):
+        self.close()
 
 
 class Fabdem:
@@ -169,20 +176,29 @@ class Fabdem:
             self._tiles._d.clear()
             self._tiles.bytes = 0
         with self._lock:
+            cogs = list(self._cogs.values())
             self._cogs.clear()
+        for c in cogs:
+            if hasattr(c.remote, "close"):
+                c.remote.close()
 
     def _cog(self, lat_sw, lon_sw):
         key = (lat_sw, lon_sw)
         with self._lock:
             if key in self._cogs:
+                self._cogs.move_to_end(key)
                 return self._cogs[key]
         path = self.path_of(lat_sw, lon_sw)
-        remote = rangeread.RemoteFile("file://" + path, None, path + ".blocks", _LocalFile(path))
-        c = cogmod.Cog(remote, "demand", tiles=self._tiles)
+        c = cogmod.Cog(_LocalFile(path), "demand", tiles=self._tiles)
+        evicted = []
         with self._lock:
             self._cogs[key] = c
             while len(self._cogs) > COGS_KEPT:
-                self._cogs.popitem(last=False)
+                _, old = self._cogs.popitem(last=False)
+                evicted.append(old)
+        for old in evicted:
+            if hasattr(old.remote, "close"):
+                old.remote.close()
         return c
 
     # --- sampling ---------------------------------------------------------------------------------------------------
@@ -195,32 +211,45 @@ class Fabdem:
         lat = np.degrees(dnp.arctan(dnp.sinh(np.pi * (1 - 2 * (y + i) / n))))
         if lat.max() > MAX_LAT or lat.min() < MIN_LAT:
             return None
-        LA, LO = np.meshgrid(lat, lon, indexing="ij")
         out = np.full((size, size), np.nan, np.float32)
-        fa, fo = np.floor(LA).astype(np.int64), np.floor(LO).astype(np.int64)
-        for a, o in sorted(set(zip(fa.ravel().tolist(), fo.ravel().tolist()))):
-            if not self.ensure(a, o, wait_s):
+        fa = np.floor(lat).astype(np.int64)
+        fo = np.floor(lon).astype(np.int64)
+        a0, a1 = int(fa.min()), int(fa.max())
+        o0, o1 = int(fo.min()), int(fo.max())
+        for a in range(a0, a1 + 1):
+            ri = np.flatnonzero(fa == a)
+            if not len(ri):
                 continue
-            c = self._cog(a, o)
-            m = (fa == a) & (fo == o)
-            col, row = c.pixel_of(LO[m], LA[m])
-            if c.__dict__.get("_point", True):          # (PixelIsPoint: centres on whole arc seconds)
-                pass
-            col, row = col - 0.5, row - 0.5
-            c0, r0 = int(math.floor(col.min())) - 1, int(math.floor(row.min())) - 1
-            c1, r1 = int(math.floor(col.max())) + 3, int(math.floor(row.max())) + 3
-            win = c.read_window(c0, r0, c1 - c0, r1 - r0).astype(np.float32)
-            bad = ~np.isfinite(win) | (win < NODATA_LIMIT)
-            if c.nodata is not None:
-                bad |= win == np.float32(c.nodata)
-            win = np.where(bad, np.nan, win)
-            u, v = col - c0, row - r0
-            u0 = np.clip(np.floor(u).astype(np.int64), 0, win.shape[1] - 2)
-            v0 = np.clip(np.floor(v).astype(np.int64), 0, win.shape[0] - 2)
-            fu, fv = (u - u0).astype(np.float32), (v - v0).astype(np.float32)
-            h = ((win[v0, u0] * (1 - fu) + win[v0, u0 + 1] * fu) * (1 - fv)
-                 + (win[v0 + 1, u0] * (1 - fu) + win[v0 + 1, u0 + 1] * fu) * fv)
-            out[m] = h
+            r_start, r_end = int(ri[0]), int(ri[-1]) + 1
+            lat_sub = lat[r_start:r_end]
+            for o in range(o0, o1 + 1):
+                ci = np.flatnonzero(fo == o)
+                if not len(ci):
+                    continue
+                if not self.ensure(a, o, wait_s):
+                    continue
+                c_start, c_end = int(ci[0]), int(ci[-1]) + 1
+                lon_sub = lon[c_start:c_end]
+                c = self._cog(a, o)
+                col, _ = c.pixel_of(lon_sub, np.full(len(lon_sub), float(lat_sub[0])))
+                _, row = c.pixel_of(np.full(len(lat_sub), float(lon_sub[0])), lat_sub)
+                col, row = col - 0.5, row - 0.5
+                c0, r0 = int(math.floor(float(col.min()))) - 1, int(math.floor(float(row.min()))) - 1
+                c1, r1 = int(math.floor(float(col.max()))) + 3, int(math.floor(float(row.max()))) + 3
+                win = c.read_window(c0, r0, c1 - c0, r1 - r0).astype(np.float32)
+                bad = ~np.isfinite(win) | (win < NODATA_LIMIT)
+                if c.nodata is not None:
+                    bad |= win == np.float32(c.nodata)
+                win = np.where(bad, np.nan, win)
+                u, v = col - c0, row - r0
+                u0 = np.clip(np.floor(u).astype(np.int64), 0, win.shape[1] - 2)
+                v0 = np.clip(np.floor(v).astype(np.int64), 0, win.shape[0] - 2)
+                fu = (u - u0).astype(np.float32)[None, :]
+                fv = (v - v0).astype(np.float32)[:, None]
+                w0, w1 = win[v0], win[v0 + 1]
+                h = ((w0[:, u0] * (1.0 - fu) + w0[:, u0 + 1] * fu) * (1.0 - fv)
+                     + (w1[:, u0] * (1.0 - fu) + w1[:, u0 + 1] * fu) * fv)
+                out[r_start:r_end, c_start:c_end] = h
         if np.isnan(out).all():
             return None
         return out

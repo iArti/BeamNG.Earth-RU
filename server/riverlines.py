@@ -47,13 +47,12 @@ MEDIAN_N = 5
 SMOOTH_N = 7                # the centre and width also averaged over this many nodes
 SURFACE_ABOVE_M = 0.25      # m: the water's surface above the channel's DEM (where nothing is carved)
 CARVED_ABOVE_M = 0.05       # m: ... above the carved level (seacarve cuts the bed below it)
-# BeamNG.Earth-RU: water never above the ground beside it. The carved level is the lowest bank (the lowest DEM within
-# the half width); a surface on or above it spread as a film over flat banks, the River being wider than its bed. The
-# surface is set this far below it instead: the bed (LINE_DEPTH_M, 0.6 m at least) still holds water, the River's
-# extra width runs under the banks. Where no bed is carved (yet: seacarve's cells come a plan later, or no DEM for the
-# levels) the same below the channel's lowest DEM: the water under its banks, not a film above them.
+# BeamNG.Earth-RU: where seacarve actually carved a deep bed (depth > 0.35 m), keep the surface 25 cm below the lowest
+# bank (CARVED_ABOVE_M = -0.25) so the River does not spread as a film over flat banks while still sitting above its
+# carved channel. Where NO bed is carved (e.g. sloping rapids like the Vuoksa at Losevo where seacarve leaves the DEM
+# uncarved), SURFACE_ABOVE_M must stay positive (+0.25 m); setting it negative buried uncarved rivers underground.
 CARVED_ABOVE_M = -0.25
-SURFACE_ABOVE_M = -0.25
+SURFACE_ABOVE_M = 0.25
 DEPTH_M = (1.0, 8.0)        # the River's depth (its volume below the surface): width / 8, clamped
 FLOW_MS = {"river": 2.0, "stream": 1.2, "canal": 0.5}          # flowMagnitudePhysics (m/s), downstream
                                                                 # (stock rivers: 2-4, waterfalls 5-8)

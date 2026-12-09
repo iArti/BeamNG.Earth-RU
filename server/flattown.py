@@ -43,8 +43,9 @@ def gauss(a, sigma):
 
 def norm_smooth(values, weight, sigma):
     """Normalised convolution: values where weight > 0 blurred over sigma px, the weights' share filling the rest."""
-    num = gauss(values * weight, sigma)
-    den = gauss(weight.astype(np.float32), sigma)
+    import arcticdem
+    w = weight.astype(np.float32)
+    num, den = arcticdem._gauss_pair(values * w, w, sigma)
     with np.errstate(invalid="ignore", divide="ignore"):
         return np.where(den > 1e-4, num / np.maximum(den, 1e-6), values).astype(np.float32)
 

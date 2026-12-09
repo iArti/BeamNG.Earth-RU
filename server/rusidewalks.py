@@ -20,8 +20,12 @@ import numpy as np
 import dmath
 import dnp
 
-VERSION = "ru-sidewalks-v1"         # the road specs' cache key carries it (roads._road_specs_kept)
+VERSION = "ru-sidewalks-v2"         # the road specs' & Russian road-tile cache key carries it
 STREETS = {"residential", "tertiary", "secondary", "primary", "unclassified", "living_street", "trunk"}
+WALK_CLASSES = frozenset({"footway", "path", "cycleway"})
+WALK_DEFAULT_W = {"footway": 1.5, "path": 1.5, "cycleway": 1.8}
+WALK_HEIGHT_M = 0.035               # raised 3.5 cm (same as europewalks.mapped_walk)
+WALK_SETBACK_M = 0.2
 STEP_M = 10.0
 SIDE_MIN_M = 1.5                    # a sidewalk line's distance from the street's centreline: at least ...
 SIDE_MAX_M = 28.0                   # ... and at most (a wide avenue's sidewalk behind its lawns)
@@ -30,12 +34,11 @@ ALONG_MAX_M = 3.0                   # the nearest point of a line this far at mo
 COVER_MIN = 0.3                     # the share of a street's length with a sidewalk line beside it, either side
 
 
-def _is_sidewalk(feats, cls, sub, footway, i):
-    import roads
+def _is_sidewalk(feats, cls, sub, footway, rule_value, sub_rules, i):
     if cls[i] != "footway" or int(feats.kind[i]) != 2:
         return False
     return ((sub is not None and str(sub[i]) == "sidewalk") or (footway is not None and str(footway[i]) == "sidewalk")
-            or roads._rule_value(feats.rules.get("subclass"), i) == "sidewalk")
+            or rule_value(sub_rules, i) == "sidewalk")
 
 
 def _lines(feats, i):
@@ -68,26 +71,39 @@ def coverage(street, segs, step=STEP_M):
     dirs = d[k] / np.maximum(seg_len[k], 1e-9)[:, None]
     a, b = segs[:, :2], segs[:, 2:]
     ab = b - a
-    ab_len = dnp.hypot(ab[:, 0], ab[:, 1])
+    ab_len2 = ab[:, 0] * ab[:, 0] + ab[:, 1] * ab[:, 1]
+    ab_len = np.sqrt(ab_len2)
     ab_dir = ab / np.maximum(ab_len, 1e-9)[:, None]
+    ab_len2_safe = np.maximum(ab_len2, 1e-9)
     cos_min = dmath.cos(math.radians(MAX_ANGLE_DEG))
-    left = right = 0
-    for p, u in zip(pts, dirs):
-        ap = p - a
-        s = np.clip((ap * ab).sum(1) / np.maximum(ab_len * ab_len, 1e-9), 0.0, 1.0)
-        near = a + ab * s[:, None]
-        v = near - p
-        dist = dnp.hypot(v[:, 0], v[:, 1])
-        par = np.abs((ab_dir * u).sum(1)) >= cos_min
-        abreast = np.abs((v * u).sum(1)) <= ALONG_MAX_M          # (beside the sample, not past a line's end ahead or behind)
-        ok = par & abreast & (dist >= SIDE_MIN_M) & (dist <= SIDE_MAX_M)
+    min_d2, max_d2 = SIDE_MIN_M * SIDE_MIN_M, SIDE_MAX_M * SIDE_MAX_M
+    n = len(pts)
+    has_left = np.zeros(n, bool)
+    has_right = np.zeros(n, bool)
+    # Process in chunks of sample points so memory stays bounded even for very long streets.
+    chunk = max(1, 32768 // max(1, len(segs)))
+    for p0 in range(0, n, chunk):
+        p1 = min(n, p0 + chunk)
+        pts_c = pts[p0:p1]
+        dirs_c = dirs[p0:p1]
+        par = np.abs(dirs_c @ ab_dir.T) >= cos_min
+        if not par.any():
+            continue
+        pi, si = np.nonzero(par)
+        ap = pts_c[pi] - a[si]
+        s = np.clip((ap[:, 0] * ab[si, 0] + ap[:, 1] * ab[si, 1]) / ab_len2_safe[si], 0.0, 1.0)
+        vx = a[si, 0] + ab[si, 0] * s - pts_c[pi, 0]
+        vy = a[si, 1] + ab[si, 1] * s - pts_c[pi, 1]
+        dist2 = vx * vx + vy * vy
+        abreast = np.abs(vx * dirs_c[pi, 0] + vy * dirs_c[pi, 1]) <= ALONG_MAX_M
+        ok = abreast & (dist2 >= min_d2) & (dist2 <= max_d2)
         if not ok.any():
             continue
-        cross = u[0] * v[ok, 1] - u[1] * v[ok, 0]
-        left += bool((cross > 0).any())
-        right += bool((cross < 0).any())
-    n = len(pts)
-    return left / n, right / n
+        pi_ok = pi[ok]
+        cross = dirs_c[pi_ok, 0] * vy[ok] - dirs_c[pi_ok, 1] * vx[ok]
+        has_left[p0 + pi_ok[cross > 0]] = True
+        has_right[p0 + pi_ok[cross < 0]] = True
+    return int(has_left.sum()) / n, int(has_right.sum()) / n
 
 
 def apply(feats):
@@ -112,13 +128,25 @@ def _apply(feats):
         return
     cls = cls_col.astype(str)
     sub, footway = a.get("subclass"), a.get("osm_footway")
-    walk_ids = [i for i in np.flatnonzero(cls == "footway").tolist() if _is_sidewalk(feats, cls, sub, footway, i)]
+    import roads
+    rule_value = roads._rule_value
+    sub_rules = feats.rules.get("subclass")
+    walk_ids = [i for i in np.flatnonzero(cls == "footway").tolist()
+                if _is_sidewalk(feats, cls, sub, footway, rule_value, sub_rules, i)]
     if not walk_ids:
         return
     lat0 = float(np.mean(feats.lonlat[:, 1]))
+    lon0 = float(np.mean(feats.lonlat[:, 0]))
     import europewalks
-    if europewalks.enabled() and europewalks.country_for(float(np.mean(feats.lonlat[:, 0])), lat0) is not None:
+    if europewalks.enabled() and europewalks.country_for(lon0, lat0) is not None:
         return              # (upstream's European street edges replace a guessed walk by a mapped one side by side)
+    try:
+        import countrybounds
+        cc = countrybounds.bundled().at(lat0, lon0)
+        if cc is not None and cc != "RU":
+            return          # (keep upstream's sidewalk rules outside Russia)
+    except Exception:
+        pass
     kx, ky = 111320.0 * dmath.cos(math.radians(lat0)), 110574.0
 
     def xy(ll):
@@ -131,6 +159,19 @@ def _apply(feats):
     segs = np.concatenate(segs) if segs else np.zeros((0, 4))
     lo = np.minimum(segs[:, :2], segs[:, 2:])
     hi = np.maximum(segs[:, :2], segs[:, 2:])
+    # Spatial grid index over sidewalk segments to avoid O(streets x segments) scans in dense urban cells.
+    grid_m = 64.0
+    use_grid = len(segs) > 64
+    grid = {}
+    if use_grid:
+        gx0 = np.floor(lo[:, 0] / grid_m).astype(np.int64).tolist()
+        gy0 = np.floor(lo[:, 1] / grid_m).astype(np.int64).tolist()
+        gx1 = np.floor(hi[:, 0] / grid_m).astype(np.int64).tolist()
+        gy1 = np.floor(hi[:, 1] / grid_m).astype(np.int64).tolist()
+        for idx in range(len(segs)):
+            for gx in range(gx0[idx], gx1[idx] + 1):
+                for gy in range(gy0[idx], gy1[idx] + 1):
+                    grid.setdefault((gx, gy), []).append(idx)
     tags = a.get("osm_sidewalk")
     tags = np.array([""] * len(feats), dtype=object) if tags is None else np.array(tags, dtype=object)
     changed = 0
@@ -142,12 +183,102 @@ def _apply(feats):
             q = xy(line)
             bx0, by0 = q.min(0) - SIDE_MAX_M
             bx1, by1 = q.max(0) + SIDE_MAX_M
-            m = (hi[:, 0] >= bx0) & (lo[:, 0] <= bx1) & (hi[:, 1] >= by0) & (lo[:, 1] <= by1)
-            if m.any():
-                best = max(best, *coverage(q, segs[m]))
+            if use_grid:
+                cand = set()
+                for gx in range(int(math.floor(bx0 / grid_m)), int(math.floor(bx1 / grid_m)) + 1):
+                    for gy in range(int(math.floor(by0 / grid_m)), int(math.floor(by1 / grid_m)) + 1):
+                        bucket = grid.get((gx, gy))
+                        if bucket:
+                            cand.update(bucket)
+                if not cand:
+                    continue
+                ci = np.fromiter(cand, dtype=np.int64, count=len(cand))
+                m = (hi[ci, 0] >= bx0) & (lo[ci, 0] <= bx1) & (hi[ci, 1] >= by0) & (lo[ci, 1] <= by1)
+                if m.any():
+                    best = max(best, *coverage(q, segs[ci[m]]))
+            else:
+                m = (hi[:, 0] >= bx0) & (lo[:, 0] <= bx1) & (hi[:, 1] >= by0) & (lo[:, 1] <= by1)
+                if m.any():
+                    best = max(best, *coverage(q, segs[m]))
+            if best >= COVER_MIN:
+                break
         if best >= COVER_MIN:
             tags[i] = "separate"
             changed += 1
     if changed:
         a["osm_sidewalk"] = tags
     st["_ru_sidewalks"] = changed
+
+
+def _is_ru(lat, lon, country=None):
+    """Whether (lat, lon) is in Russia (explicit country code first, else bundled country borders)."""
+    if country is not None:
+        return str(country).upper() == "RU"
+    try:
+        import countrybounds
+        cc = countrybounds.bundled().at(float(lat), float(lon))
+        return cc == "RU"
+    except Exception:
+        return False
+
+
+def mapped_walk(feats, i):
+    """Profile (europewalks.Walk) of a Russian sidewalk, park/courtyard path, or cycleway mapped as its own line."""
+    import europewalks
+    import mapgeom
+    import roads
+
+    classes = feats.attrs.get("class")
+    if classes is None or int(feats.kind[i]) != mapgeom.LINE:
+        return None
+    cls = str(classes[i])
+    if cls not in WALK_CLASSES:
+        return None
+    if roads.unbuilt(feats, i):
+        return None
+    # Skip crosswalks so raised 3D walk strips do not poke into junctions / carriageways.
+    subclasses = feats.attrs.get("subclass")
+    footways = feats.attrs.get("osm_footway")
+    if ((subclasses is not None and str(subclasses[i]) == "crossing")
+            or (footways is not None and str(footways[i]) == "crossing")
+            or roads._rule_value(feats.rules.get("subclass"), i) == "crossing"):
+        return None
+    width = roads._osm(feats, "width", i, 0.55, 12.0)
+    if width is None:
+        width = roads._rule_value(feats.rules.get("width"), i)
+    width = float(width) if width is not None and 0.55 <= float(width) <= 12.0 else WALK_DEFAULT_W[cls]
+    raw = str(roads._surface_value(feats, i) or "").strip().lower()
+    # Cycleways and sidewalks share the exact same surface palette (visually identical unless OSM tags differ).
+    surface = europewalks.MAPPED_SURFACE.get(raw, europewalks.MAPPED_SURFACE.get(roads.surface_token(raw), "light_asphalt"))
+    return europewalks.Walk(width, WALK_SETBACK_M, WALK_HEIGHT_M, surface)
+
+
+def mapped_walks(frame, cells, near, country=None, skip_fids=()):
+    """Ground sidewalks, park/courtyard footways/paths, and cycleways in Russia from Overture's road layer."""
+    if not _is_ru(frame.lat0, frame.lon0, country):
+        return []
+    import mapgeom
+    import roads
+
+    skip = set(skip_fids) if skip_fids else set()
+    result = {}
+    x0, y0, x1, y1 = near
+    for feats in cells:
+        if feats is None or not len(feats):
+            continue
+        boxes = feats.boxes(frame)
+        eligible = np.flatnonzero((boxes[:, 2] >= x0) & (boxes[:, 0] <= x1)
+                                  & (boxes[:, 3] >= y0) & (boxes[:, 1] <= y1))
+        for i in eligible.tolist():
+            fid = str(feats.ids[i])
+            if fid in result or fid in skip:
+                continue
+            walk = mapped_walk(feats, i)
+            if walk is None:
+                continue
+            for ring in roads.ground_parts(feats, i):
+                e, n = mapgeom.enu_xy(feats, frame, ring)
+                points = np.c_[e, n, np.zeros(len(e))]
+                for line in roads.clip_polyline(points, *near):
+                    result.setdefault(fid, []).append((line, walk))
+    return [(fid, line, walk) for fid, paths in result.items() for line, walk in paths]

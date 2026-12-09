@@ -115,7 +115,8 @@ WARM_WORKERS = 4                # fetches of the mosaic at a time (per process)
 # How long a build waits for the mosaic's bytes it lacks before it keeps Mapterhorn's heights (the fetch goes on).
 WAIT_S = float(os.environ.get("BNE_ARCTIC_WAIT_S", "15"))
 WARM_QUEUE = 64                 # tiles waiting for theirs at most (more: asked again by a later build)
-TILE_LAYERS = 9                 # tiles' canopy / built-up grids kept (1 MB each at most; a tile reads its 3x3)
+TILE_LAYERS = 24                # tiles' canopy / built-up grids kept (two layers x 9 neighbours = 18 minimum)
+WC_TILES = 24                   # tiles' uint8 WorldCover grids kept (256 KB each = 6 MB max; shared by canopy & built)
 CELL_RASTERS = 9               # z14 canopy / land-cover rasters kept (the nine tiles round one read the same few)
 # The distant tiles (z12-z14) keep Mapterhorn's shape but are moved to the mosaic's ground level (sparse_ground; dem.py
 # _shift_to); otherwise the near terrain lies several metres below them, with a step where they meet
@@ -208,6 +209,28 @@ def pixel_m(z, y, size=TILE):
 GAUSS_DIRECT_SIGMA = 4.0       # px: wider blurs are made on a grid shrunk to keep the kernel this wide
 
 
+try:
+    from scipy.ndimage import distance_transform_cdt as _cdt
+except ImportError:
+    _cdt = None
+
+
+def _upsample_bilinear(small, h, w, f):
+    """Enlarge block-downsampled array small back to (h, w) with bilinear interpolation."""
+    hh, ww = small.shape
+    yy = (np.arange(h) + 0.5) / f - 0.5
+    xx = (np.arange(w) + 0.5) / f - 0.5
+    y0 = np.clip(np.floor(yy).astype(np.int64), 0, hh - 1)
+    x0 = np.clip(np.floor(xx).astype(np.int64), 0, ww - 1)
+    y1, x1 = np.minimum(y0 + 1, hh - 1), np.minimum(x0 + 1, ww - 1)
+    fy = np.clip(yy - y0, 0.0, 1.0).astype(np.float32)[:, None]
+    fx = np.clip(xx - x0, 0.0, 1.0).astype(np.float32)[None, :]
+    s0, s1 = small[y0], small[y1]
+    top = s0[:, x0] * (1.0 - fx) + s0[:, x1] * fx
+    bot = s1[:, x0] * (1.0 - fx) + s1[:, x1] * fx
+    return (top * (1.0 - fy) + bot * fy).astype(np.float32)
+
+
 def gauss(a, sigma):
     """A separable Gaussian blur (edges held). Pure numpy. A wide one (sigma over GAUSS_DIRECT_SIGMA pixels) is made on
     the array shrunk by block means and enlarged back (bilinear): done directly, the fill's 216 m on 0.6 m pixels is a
@@ -222,7 +245,26 @@ def gauss(a, sigma):
         p = np.pad(a, ((0, hh * f - h), (0, ww * f - w)), mode="edge")
         small = p.reshape(hh, f, ww, f).mean(axis=(1, 3))
         small = _gauss_direct(small, sigma / f)
-        # back on the full grid: a small cell's centre is at (i + 0.5) f - 0.5 full pixels
+        return _upsample_bilinear(small, h, w, f)
+    return _gauss_direct(a, sigma)
+
+
+def _gauss_pair(a, b, sigma):
+    """Blur two same-shape arrays with the same sigma, sharing kernel and upsample coordinates."""
+    if sigma < 0.3:
+        return np.asarray(a, np.float32), np.asarray(b, np.float32)
+    if sigma > GAUSS_DIRECT_SIGMA:
+        a = np.asarray(a, np.float32)
+        b = np.asarray(b, np.float32)
+        f = int(sigma // GAUSS_DIRECT_SIGMA)
+        h, w = a.shape
+        hh, ww = -(-h // f), -(-w // f)
+        pad_spec = ((0, hh * f - h), (0, ww * f - w))
+        sa = np.pad(a, pad_spec, mode="edge").reshape(hh, f, ww, f).mean(axis=(1, 3))
+        sb = np.pad(b, pad_spec, mode="edge").reshape(hh, f, ww, f).mean(axis=(1, 3))
+        sig_s = sigma / f
+        sa = _gauss_direct(sa, sig_s)
+        sb = _gauss_direct(sb, sig_s)
         yy = (np.arange(h) + 0.5) / f - 0.5
         xx = (np.arange(w) + 0.5) / f - 0.5
         y0 = np.clip(np.floor(yy).astype(np.int64), 0, hh - 1)
@@ -230,10 +272,15 @@ def gauss(a, sigma):
         y1, x1 = np.minimum(y0 + 1, hh - 1), np.minimum(x0 + 1, ww - 1)
         fy = np.clip(yy - y0, 0.0, 1.0).astype(np.float32)[:, None]
         fx = np.clip(xx - x0, 0.0, 1.0).astype(np.float32)[None, :]
-        top = small[y0][:, x0] * (1 - fx) + small[y0][:, x1] * fx
-        bot = small[y1][:, x0] * (1 - fx) + small[y1][:, x1] * fx
-        return (top * (1 - fy) + bot * fy).astype(np.float32)
-    return _gauss_direct(a, sigma)
+        om_fx, om_fy = 1.0 - fx, 1.0 - fy
+        out = []
+        for small in (sa, sb):
+            s0, s1 = small[y0], small[y1]
+            top = s0[:, x0] * om_fx + s0[:, x1] * fx
+            bot = s1[:, x0] * om_fx + s1[:, x1] * fx
+            out.append((top * om_fy + bot * fy).astype(np.float32))
+        return out[0], out[1]
+    return _gauss_direct(a, sigma), _gauss_direct(b, sigma)
 
 
 def _gauss_direct(a, sigma):
@@ -256,10 +303,20 @@ def _gauss_direct(a, sigma):
 
 def grow(mask, px):
     """mask dilated by px pixels (4-neighbour steps). Pure."""
+    k = max(0, int(px))
+    if k == 0 or not mask.any():
+        return mask.copy()
+    if k > 1 and _cdt is not None:
+        return _cdt(~mask, metric="taxicab") <= k
+    h, w = mask.shape
+    buf = np.zeros((h + 2, w + 2), bool)
     m = mask.copy()
-    for _ in range(max(0, int(px))):
-        p = np.pad(m, 1, mode="constant")
-        m = m | p[:-2, 1:-1] | p[2:, 1:-1] | p[1:-1, :-2] | p[1:-1, 2:]
+    for _ in range(k):
+        buf[1:-1, 1:-1] = m
+        m |= buf[:-2, 1:-1]
+        m |= buf[2:, 1:-1]
+        m |= buf[1:-1, :-2]
+        m |= buf[1:-1, 2:]
     return m
 
 
@@ -275,21 +332,31 @@ def resample_block(a, size):
     return a[np.ix_(idx, idx)].astype(np.float32)
 
 
+def _min_filter_1d(a, r):
+    """Exact 1D sliding-window minimum of width 2*r+1 along axis 1 (edges held) via Van Herk / Gil-Werman."""
+    n = a.shape[1]
+    W = 2 * r + 1
+    p = np.pad(a, ((0, 0), (r, r)), mode="edge")
+    L = p.shape[1]
+    rem = (-L) % W
+    if rem:
+        p = np.pad(p, ((0, 0), (0, rem)), mode="constant", constant_values=np.inf)
+    nb = p.shape[1] // W
+    blocks = p.reshape(a.shape[0], nb, W)
+    prefix = np.minimum.accumulate(blocks, axis=2).reshape(a.shape[0], nb * W)
+    suffix = np.minimum.accumulate(blocks[:, :, ::-1], axis=2)[:, :, ::-1].reshape(a.shape[0], nb * W)
+    return np.minimum(suffix[:, :n], prefix[:, W - 1:W - 1 + n])
+
+
 def min_filter(a, w):
-    """The minimum over a w x w window (w odd; edges held). Separable, pure numpy."""
+    """The minimum over a w x w window (w odd; edges held). Separable, pure numpy (O(1) passes via Van Herk)."""
     r = max(0, int(w) // 2)
     if r == 0:
         return a.astype(np.float32)
     out = np.asarray(a, np.float32)
-    for axis in (0, 1):
-        p = np.pad(out, [(r, r) if i == axis else (0, 0) for i in (0, 1)], mode="edge")
-        m = p[tuple(slice(0, out.shape[0]) if i == axis else slice(None) for i in (0, 1))].copy()
-        for k in range(1, 2 * r + 1):
-            sl = tuple(slice(k, k + out.shape[0]) if i == axis else slice(None) for i in (0, 1)) if axis == 0 else \
-                tuple(slice(None) if i == 0 else slice(k, k + out.shape[1]) for i in (0, 1))
-            np.minimum(m, p[sl], out=m)
-        out = m
-    return out
+    out = _min_filter_1d(out, r)
+    out = _min_filter_1d(out.T, r).T
+    return np.ascontiguousarray(out, np.float32)
 
 
 def seen(h, canopy, built, ok, px_m, base=None, off=None):
@@ -332,8 +399,7 @@ def ground(h, canopy, built, ok, base, px_m, off=None):
     out = fill.copy()
     for sm in reversed(FILL_SIGMAS_M):
         sig = sm / max(px_m, 0.1)
-        den = gauss(sw, sig)
-        num = gauss(sv, sig)
+        den, num = _gauss_pair(sw, sv, sig)
         w = np.clip(den / (2.0 * FILL_SUPPORT), 0.0, 1.0)
         with np.errstate(invalid="ignore", divide="ignore"):
             est = np.where(den > 1e-6, num / np.maximum(den, 1e-6), out)
@@ -470,6 +536,7 @@ class ArcticDem:
         self._tiles = cogmod.TileCache(TILE_CACHE_BYTES)
         self._cell_rasters = OrderedDict()
         self._tile_layers = OrderedDict()
+        self._wc_tiles = OrderedDict()      # (z, x, y) -> uint8 WorldCover [TILE, TILE] or None (shared by canopy & built)
         self._offsets = {}                  # LEVEL_Z cell -> the mosaic's open ground less Mapterhorn's (m), or None
         self.stats = {"tiles": 0, "empty": 0, "geoid:egm2008": 0, "geoid:offset": 0, "dropped_px": 0}
 
@@ -490,6 +557,7 @@ class ArcticDem:
         with self._lock:
             self._cell_rasters.clear()
             self._tile_layers.clear()
+            self._wc_tiles.clear()
 
     def _cog(self, name, level, disk=False):
         key = (name, level, disk)
@@ -594,19 +662,23 @@ class ArcticDem:
         if margin == 0:
             return fn(z, x, y)
         n = 2 ** z
-        rows, any_ = [], False
-        for dy in (-1, 0, 1):
-            row = []
-            for dx in (-1, 0, 1):
-                yy = y + dy
-                a = fn(z, (x + dx) % n, yy) if 0 <= yy < n else None
-                any_ |= a is not None
-                row.append(np.zeros((TILE, TILE), np.float32) if a is None else a.astype(np.float32))
-            rows.append(np.concatenate(row, axis=1))
-        if not any_:
-            return None
-        big = np.concatenate(rows, axis=0)
-        return big[TILE - margin:2 * TILE + margin, TILE - margin:2 * TILE + margin]
+        e = TILE + 2 * margin
+        out = np.zeros((e, e), np.float32)
+        any_ = False
+        # Copy only the needed margin strip/corner from each neighbour instead of concatenating a 1536x1536 array.
+        spans = ((-1, slice(TILE - margin, TILE), slice(0, margin)),
+                 (0, slice(0, TILE), slice(margin, margin + TILE)),
+                 (1, slice(0, margin), slice(margin + TILE, e)))
+        for dy, sy, ty in spans:
+            yy = y + dy
+            if not (0 <= yy < n):
+                continue
+            for dx, sx, tx in spans:
+                a = fn(z, (x + dx) % n, yy)
+                if a is not None:
+                    any_ = True
+                    out[ty, tx] = a[sy, sx]
+        return out if any_ else None
 
     def _per_tile(self, kind, fn, z, x, y):
         """fn(z, x, y), kept for the neighbouring tiles that read it too (each tile is made with its eight neighbours'
@@ -623,11 +695,32 @@ class ArcticDem:
                 self._tile_layers.popitem(last=False)
         return got
 
+    def _wc_tile(self, z, x, y, size=TILE):
+        """ESA WorldCover classes (uint8) on tile (z, x, y)'s pixels, or None where empty. Sampled once and shared
+        between canopy() and built()."""
+        if size == TILE:
+            key = (z, x, y)
+            with self._lock:
+                if key in self._wc_tiles:
+                    self._wc_tiles.move_to_end(key)
+                    return self._wc_tiles[key]
+        cell = self._cells(z, x, y)[0]
+        r = self._cell_raster("worldcover", cell)
+        lat, lon = tile_lat_lon(z, x, y, size)
+        cls = r.sample(lon, lat)
+        got = None if not cls.any() else cls
+        if size == TILE:
+            with self._lock:
+                self._wc_tiles[key] = got
+                while len(self._wc_tiles) > WC_TILES:
+                    self._wc_tiles.popitem(last=False)
+        return got
+
     def canopy(self, z, x, y, size=TILE):
         """Canopy height (m, float32) on the tile's pixels (0 where none or no data), or None where no CHM file
         exists. z >= CANOPY_Z."""
-        if size == TILE:
-            return self._per_tile("canopy", lambda *k: self._canopy(*k), z, x, y)
+        if CANOPY_CHM and size == TILE:
+            return self._per_tile("canopy", lambda *k: self._canopy_chm(*k), z, x, y)
         return self._canopy(z, x, y, size)
 
     def _canopy(self, z, x, y, size=TILE):
@@ -636,13 +729,10 @@ class ArcticDem:
             # the land cover reads anyway: 0.06 s a tile against 12 s for the canopy model's 1.2 m on a first visit,
             # which has no overviews to read coarser); a lone clump it misses stands over Mapterhorn's ground and is
             # taken out as raised (seen)
-            cell = self._cells(z, x, y)[0]
-            r = self._cell_raster("worldcover", cell)
-            lat, lon = tile_lat_lon(z, x, y, size)
-            cls = r.sample(lon, lat)
-            if not cls.any():
+            cls = self._wc_tile(z, x, y, size)
+            if cls is None:
                 return None
-            return np.where(np.isin(cls, FOREST_CLASSES), FOREST_PROXY_M, 0.0).astype(np.float32)
+            return np.where((cls == 10) | (cls == 95), FOREST_PROXY_M, 0.0).astype(np.float32)
         return self._canopy_chm(z, x, y, size)
 
     def _canopy_chm(self, z, x, y, size=TILE):
@@ -657,16 +747,11 @@ class ArcticDem:
 
     def built(self, z, x, y, size=TILE):
         """ESA WorldCover's built-up class on the tile's pixels (bool), or None where it has no data."""
-        if size == TILE:
-            return self._per_tile("built", lambda *k: self._built(*k), z, x, y)
         return self._built(z, x, y, size)
 
     def _built(self, z, x, y, size=TILE):
-        cell = self._cells(z, x, y)[0]
-        r = self._cell_raster("worldcover", cell)
-        lat, lon = tile_lat_lon(z, x, y, size)
-        cls = r.sample(lon, lat)
-        if not cls.any():
+        cls = self._wc_tile(z, x, y, size)
+        if cls is None:
             return None
         return cls == BUILT_CLASS
 
@@ -691,6 +776,15 @@ class ArcticDem:
         if got is None:
             return None
         h, ok = got
+        if not (ok[m:-m, m:-m] & (base != 0.0)).any():
+            return None
+        # Compute level_offset early so unlevelled / NotCached tiles skip 26 neighbour/layer reads and blurs.
+        off = None
+        if base_of is not None:
+            off = self.level_offset(z, x, y, base_of, margin=m)
+            if off is None:
+                self._count("unlevelled")
+                return None
         if base_near is not None:
             around = self._around(lambda zz, xx, yy: base if (xx, yy) == (x, y) else base_near(zz, xx, yy), z, x, y, m)
             base = around if around is not None else np.pad(base, m, mode="edge")
@@ -725,12 +819,6 @@ class ArcticDem:
         if far.any():
             ok &= ~far
             self._count("dropped_px", int(far.sum()))
-        off = None
-        if base_of is not None and ok.any():
-            off = self.level_offset(z, x, y, base_of, margin=m)
-            if off is None:
-                self._count("unlevelled")
-                return None
         g = ground(h, canopy, built, ok, base, px_m, off) if ok.any() else None
         self._count("tiles")
         if g is not None:

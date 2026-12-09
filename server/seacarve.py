@@ -996,8 +996,14 @@ class SeaCarver:
         flat = np.zeros(e.shape, bool)
         for comp in _components(cm):
             core = inner[comp]          # judged away from its edge (the outline's cells there read the banks)
-            if core.any() and np.percentile((e[comp] - lo[comp])[core], 90) <= RIVER_FLAT_M:
-                flat[comp] = True
+            if core.any():
+                diff = (e[comp] - lo[comp])[core]
+                p90 = float(np.percentile(diff, 90))
+                # BeamNG.Earth-RU: wide rivers on FABDEM / ArcticDEM have ~0.3 m p90 near islands/shores even when
+                # the water surface itself is flat (p50 <= 0.15 m, e.g. Vuoksa at Losevo: p50=0.000, p90=0.297).
+                if p90 <= RIVER_FLAT_M or (int(core.sum()) >= 200 and float(np.percentile(diff, 50)) <= 0.15
+                                           and p90 <= 0.80):
+                    flat[comp] = True
         # the surface smoothed over the river's own samples (a flattened DEM still steps by ~0.6 m within
         # 128 m below a dam: tiles fitted to it split into dozens of small ones, 2026-10-13)
         sm = _box_mean(np.where(cm & np.isfinite(lo), lo, 0.0), (cm & np.isfinite(lo)).astype(np.float64),

@@ -6190,6 +6190,12 @@ def _custom_tile_entries(frame, custom, ground, out_dir, vfs_dir, road_ends=None
     for c in custom:
         cid = c["id"]
         try:
+            if c.get("source") == "ruhouse":
+                import ruhouses
+                entries.extend(ruhouses.bake(frame, c, ground, out_dir, vfs_dir))
+                # A success marker; the pilot uses its exact footprint, never a suppression circle.
+                radii.append((cid, float(c["xy"][0]), float(c["xy"][1]), 0.0))
+                continue
             pos, uvs, tris, nrm, textures, tri_materials = _model_mesh(c, cache_dir)
             dx = float(pos[:, 0].max() - pos[:, 0].min()) if len(pos) else 0.0
             dy = float(pos[:, 1].max() - pos[:, 1].min()) if len(pos) else 0.0
@@ -6485,6 +6491,8 @@ def road_tile_items(
                         "source": "local",
                     }
                 )
+    import ruhouses
+    custom.extend(ruhouses.custom_entries(frame, box, [c.layers.get("buildings") for c in cds]))
     return items, custom
 
 
@@ -6877,14 +6885,18 @@ def road_tile(
         entries, radii, _boxes = custom_models(
             frame, custom, ground, out_dir, vfs_dir, items=items, origin=(x0, y0)
         )
+    ru_collision = []
     if radii:
-        items = _suppress_under_models(items, radii, x0, y0)
+        import ruhouses
+        items, ru_collision, ordinary_radii = ruhouses.split_items(items, custom, radii, x0, y0)
+        items = _suppress_under_models(items, ordinary_radii, x0, y0)
     if props is not None and lines:
         props.extend(doors(items, lines, x0, y0))
     meshes = build_parts(items, with_lod=True)
+    collision_items = items + ru_collision
     bld = (
-        (meshes, collider_boxes(items, x0, y0), collision_mesh(items))
-        if meshes
+        (meshes, collider_boxes(collision_items, x0, y0), collision_mesh(collision_items))
+        if meshes or ru_collision
         else None
     )
     return bld, entries
