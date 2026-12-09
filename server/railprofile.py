@@ -11,13 +11,16 @@ it (the four corners of its lattice cell) weighted bilinearly, so it is the same
 continuous across every seam by construction (the weights are). The elevation is the grader's (plan_store.elev): the mesh reads it
 in its own frame (the ENU heights, railways.point_ground), the grader as the DEM's heights, each with its own lattice (a
 frame's), so the mesh's bed is the bed the ground is graded to to within the nodes' blending. Pure given its inputs; BNE_RAIL_PROFILE=off keeps the per-window beds."""
+import hashlib
 import math
 import os
+import struct
 import threading
 from collections import OrderedDict
 
 import numpy as np
 
+import dnp
 import fast
 import railways
 import revisit
@@ -44,6 +47,17 @@ _NODES = OrderedDict()              # (anchor key, ix, iy) -> ({(fid, kind): gro
 _NODES_LOCK = threading.Lock()      # (road tiles are built on several threads)
 _NODES_PTS = [0]
 _EMPTY = ({}, None)                 # (a node with no lines)
+# earthfast.rail_join_beds answers kept by the exact bytes of every argument (_join_flat): the kernel is pure (no state,
+# thread, file or environment read: native/earthfast/src/railbeds.rs), so a kept answer is the bytes a call returns. A
+# node that read short is never kept (_node) and is made again at every ask, with the same inputs each time until an
+# input lands: 2069 of 2128 makes at Sunnyside Yard, the join 25.7 of a cell's 103 make CPU-s (tq265). The reads, the
+# faults and the profile above the join are made as before; only the join's own CPU is saved. BNGE_RAIL_JOIN_MEMO=off:
+# every join computed (the same bytes).
+JOIN_MEMO_ON = os.environ.get("BNGE_RAIL_JOIN_MEMO", "on") not in ("off", "0", "false")
+JOIN_MEMO_BYTES = 32 << 20          # bytes of kept answers (8 a point), least recently used let go
+_JOINS = OrderedDict()              # blake2b-256 of the arguments -> the answer (read-only float64 array)
+_JOINS_LOCK = threading.Lock()
+_JOINS_BYTES = [0]
 
 
 def _cm(xy):
@@ -77,14 +91,46 @@ def _smooth_flat(xy, off, z, which):
 
 
 def _join_flat(rails, xy, off, z, inside):
-    """join_beds of the beds z (end to end, as _flat's xy / off) of rails: the beds end to end."""
+    """join_beds of the beds z (end to end, as _flat's xy / off) of rails: the beds end to end (a new array each
+    call)."""
     fast.require(209, "rail_join_beds")
     ids = {}
     group = np.array([ids.setdefault(r[0], len(ids)) for r in rails], np.int64)
     elig = np.array([k == "ground" and c != "tram" for _f, c, k, _xy in rails], bool)
     box = tuple(float(v) for v in inside) if inside is not None else (math.nan,) * 4
-    return fast._ef.rail_join_beds(xy, off, np.ascontiguousarray(z, np.float64), group, elig, box, JOIN_M,
-                                   JOIN_INTERIOR_M, JOIN_REACH_M)
+    z = np.ascontiguousarray(z, np.float64)
+    args = (xy, off, z, group, elig, box, JOIN_M, JOIN_INTERIOR_M, JOIN_REACH_M)
+    if not JOIN_MEMO_ON:
+        return fast._ef.rail_join_beds(*args)
+    mk = _join_key(*args)
+    with _JOINS_LOCK:
+        got = _JOINS.get(mk)
+        if got is not None:
+            _JOINS.move_to_end(mk)
+    if got is not None:
+        return got.copy()
+    out = fast._ef.rail_join_beds(*args)
+    kept = np.array(out, np.float64, copy=True)
+    kept.flags.writeable = False
+    with _JOINS_LOCK:
+        if mk not in _JOINS and kept.nbytes <= JOIN_MEMO_BYTES:
+            _JOINS[mk] = kept
+            _JOINS_BYTES[0] += kept.nbytes
+            while _JOINS_BYTES[0] > JOIN_MEMO_BYTES and _JOINS:
+                _JOINS_BYTES[0] -= _JOINS.popitem(last=False)[1].nbytes
+    return out
+
+
+def _join_key(xy, off, z, group, elig, box, join_m, interior_m, reach_m):
+    """_join_flat's memo key: every argument of rail_join_beds, each array as its dtype, shape and C-order bytes, the
+    floats as their IEEE bytes (a NaN box, -0.0 kept apart from 0.0)."""
+    h = hashlib.blake2b(digest_size=32)
+    for a in (xy, off, z, group, elig):
+        a = np.asarray(a)
+        h.update(repr((a.dtype.str, a.shape)).encode())
+        h.update(a.tobytes())
+    h.update(struct.pack("<7d", *box, join_m, interior_m, reach_m))
+    return h.digest()
 
 
 def join_beds(rails, zbs, inside=None):
@@ -116,6 +162,19 @@ def _find(node, fid, kind, cm):
     if g is None or not len(cm):
         return np.full(len(cm), np.nan)
     return packed.find(g, np.ascontiguousarray(cm, np.int64))
+
+
+def clear_memory():
+    """The kept nodes, tunnels and joins let go (budget.register_shed; up to NODE_MEMO_POINTS: ~44 MB of a Baltimore
+    road process, JOIN_MEMO_BYTES more)."""
+    with _NODES_LOCK:
+        _NODES.clear()
+        _NODES_PTS[0] = 0
+    with _TUNNELS_LOCK:
+        _TUNNELS.clear()
+    with _JOINS_LOCK:
+        _JOINS.clear()
+        _JOINS_BYTES[0] = 0
 
 
 def _points(node):
@@ -201,4 +260,168 @@ def beds(frame, akey, load, ground, rails):
             have = den > 1e-9
             z[have] = num[have] / den[have]
         out.append(z)
+    if any(kind == "tunnel" for _f, _c, kind, _xy in rails):
+        for n, (z, t) in enumerate(zip(out, tunnel_beds(frame, akey, load, ground, rails))):
+            if t is not None:
+                out[n] = t
+    return out
+
+
+# --- rail tunnels: each laid once, whole (BNE_RAIL_TUNNELS) --------------------------------------------------------
+# A window (a node, a tile) sees a tunnel part whole but not what lies past it: the ground or bridge part at a portal
+# 700 m off, the next tunnel part of a tunnel the map split. Laid in each window (railways.profile's tunnel_bed), two
+# neighbouring nodes gave one point beds 51 m apart (Codex's review of 61fc2e899: -8.3 m and -59.4 m, a 20 % grade in
+# the blend on a 2 % line). Here each tunnel is walked from its part to its portals or loose ends through the map itself
+# (railways.parts in a few metres round each end, whatever window asked), laid once (earthfast rail_tunnel_bed) and
+# kept per anchor and ground (akey); every window takes its points from that one bed.
+TUNNEL_PROBE_M = 2.0            # m round a tunnel's end the parts meeting it are looked for
+TUNNEL_JOIN_M = 0.5             # m: a part's end this near the tunnel's end meets it (roads._chain_graph's EndJoin)
+TUNNEL_CHAIN_MAX = 64           # tunnel parts walked at most (one tunnel split by the map; a loop stops at its start)
+TUNNEL_MEMO = 256               # tunnels kept (least recently used let go)
+_TUNNELS = OrderedDict()        # (akey, chain id) -> (cm keys (n, 2) int64, z (n,)), or None (not laid)
+_TUNNELS_LOCK = threading.Lock()
+
+
+def _parts_at(frame, load, xy):
+    """The non-tram rail parts (whole: clip off) within TUNNEL_PROBE_M of point xy, from the map round it."""
+    p = TUNNEL_PROBE_M
+    box = (float(xy[0]) - p, float(xy[1]) - p, float(xy[0]) + p, float(xy[1]) + p)
+    cells = [load(k) for k in railways.cells_near(frame, box, p)]
+    return [r for r in railways.parts(frame, cells, box, reach=p, clip=False) if r[1] != "tram"]
+
+
+def _near(a, b):
+    return float(dnp.hypot(*(np.asarray(a, np.float64) - np.asarray(b, np.float64)))) <= TUNNEL_JOIN_M
+
+
+def _same(r, q):
+    """Is part q part r (the same feature and kind, the same ends)?"""
+    return r[0] == q[0] and r[2] == q[2] and _near(r[3][0], q[3][0]) and _near(r[3][-1], q[3][-1])
+
+
+def _walk(frame, load, start, at_end):
+    """From part start's end (at_end: its last point, else its first) on: [(part, reversed)] of the tunnel parts that
+    follow, in order, and the portal there ((part, its point at the join) of a ground or bridge part) or None."""
+    out, cur, end = [], start, (start[3][-1] if at_end else start[3][0])
+    seen = [start]
+    while len(out) < TUNNEL_CHAIN_MAX:
+        meet = [q for q in _parts_at(frame, load, end) if not _same(q, cur)
+                and (_near(q[3][0], end) or _near(q[3][-1], end))]
+        other = [q for q in meet if q[2] != "tunnel"]
+        if other:
+            q = min(other, key=lambda q: (q[2], str(q[0])))         # (a ground part before a bridge, then by id)
+            return out, (q, q[3][-1] if _near(q[3][-1], end) else q[3][0])
+        tun = [q for q in meet if q[2] == "tunnel"]
+        if len(tun) != 1 or any(_same(tun[0], s) for s in seen):
+            return out, None
+        q = tun[0]
+        rev = _near(q[3][-1], end) and not _near(q[3][0], end)
+        out.append((q, rev))
+        seen.append(q)
+        cur, end = q, (q[3][0] if rev else q[3][-1])
+    return out, None
+
+
+def _cm(xy):
+    return np.round(np.asarray(xy, np.float64).reshape(-1, 2) * 100.0).astype(np.int64)
+
+
+def _tunnel(frame, akey, load, ground, part):
+    """(cm keys (n, 2), z (n,)) of the whole tunnel holding part, laid once and kept; None if it cannot be. The map reads
+    that find the chain and its portals are in the scope that decides the keeping: a portal missed on a short read (its
+    ground part's cell not there yet) laid the tunnel without it and kept that bed, and the same chain read whole later
+    took it from _TUNNELS, a complete build on a wrong bed (8 m off; Codex r263b 1). The key is the chain's ends and
+    count alone, not its portals: the walks from two parts of one tunnel can read another cell's copy of a part (copies
+    2 mm apart), one finding a portal 0.5 m off and the other not, and a key with the portals laid two beds 8.3 m apart
+    for one tunnel in one run (Codex r265b P1). Which copy is laid first still decides the bed (as before 5b9f57727):
+    one canonical copy per part is the full fix, not made here (tq265-roadnext-r2-design.md)."""
+    with revisit.scope() as b:
+        got = _tunnel_in(frame, akey, load, ground, part)
+    if got is None:
+        return None
+    key, got, made = got
+    if made and b.complete:     # (a short read: laid again by the build made again)
+        with _TUNNELS_LOCK:
+            # (another thread's bed laid meanwhile under this key is the one: two threads walking from two parts read
+            # two copies, and each kept its own, two beds in one run; the first kept wins, as for a later caller)
+            if key in _TUNNELS:
+                _TUNNELS.move_to_end(key)
+                return _TUNNELS[key]
+            _TUNNELS[key] = got
+            while len(_TUNNELS) > TUNNEL_MEMO:
+                _TUNNELS.popitem(last=False)
+    return got
+
+
+def _tunnel_in(frame, akey, load, ground, part):
+    """_tunnel's (key, (cm keys, z), made here?), or None, in the caller's scope."""
+    # the part as the map round its middle has it (not the asking window's copy of it)
+    mid = part[3][len(part[3]) // 2]
+    here = [q for q in _parts_at(frame, load, mid) if q[0] == part[0] and q[2] == "tunnel"]
+    if not here:
+        return None
+    d = [float(np.min(dnp.hypot(*(np.asarray(q[3], np.float64) - np.asarray(mid, np.float64)).T))) for q in here]
+    start = here[int(np.argmin(d))]
+    after, end_b = _walk(frame, load, start, True)
+    before, end_a = _walk(frame, load, start, False)
+    chain = [(q, not rev) for q, rev in reversed(before)] + [(start, False)] + after
+    xy = np.concatenate([np.asarray(q[3], np.float64)[::-1] if rev else np.asarray(q[3], np.float64)
+                         for q, rev in chain])
+    # (one orientation whichever part asked: the lower end first, by its centimetres)
+    a0, a1 = tuple(_cm(xy[0])[0]), tuple(_cm(xy[-1])[0])
+    if a1 < a0:
+        xy, end_a, end_b = xy[::-1], end_b, end_a
+    key = (akey, tuple(_cm(xy[0])[0]), tuple(_cm(xy[-1])[0]), len(xy))
+    with _TUNNELS_LOCK:
+        if key in _TUNNELS:
+            _TUNNELS.move_to_end(key)
+            return key, _TUNNELS[key], False
+    g = np.asarray(ground(xy), np.float64).reshape(len(xy))
+
+    def portal(end):
+        if end is None:
+            return None
+        q, pt = end
+        z = beds(frame, akey, load, ground, [(q[0], q[1], q[2], np.asarray(pt, np.float64)[None])])[0][0]
+        if not np.isfinite(z):
+            z = float(np.asarray(ground(np.asarray(pt, np.float64)[None]), np.float64).ravel()[0])
+        return float(z)
+    za, zb = portal(end_a), portal(end_b)
+    s = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(xy, axis=0).T))]
+    cls = chain[0][0][1]
+    fast.require(662, "rail_tunnel_bed")
+    z = np.asarray(fast._ef.rail_tunnel_bed(np.ascontiguousarray(s), np.ascontiguousarray(g), za, zb,
+                                            float(railways.LINE_GRADE.get(cls, railways.GRADE)),
+                                            float(railways.TUNNEL_NEED_M)), np.float64)
+    return key, (_cm(xy), z), True
+
+
+def tunnel_beds(frame, akey, load, ground, rails):
+    """Per part of rails: None, or for a tunnel part its bed (n,) from its whole tunnel laid once (_tunnel): each point's
+    bed at its centimetre (or one off, as _find), else the tunnel's nearest point's."""
+    out = []
+    for r in rails:
+        if r[2] != "tunnel" or not len(r[3]):
+            out.append(None)
+            continue
+        t = _tunnel(frame, akey, load, ground, r)
+        if t is None:
+            out.append(None)
+            continue
+        cm, z = t
+        idx = {(int(x), int(y)): k for k, (x, y) in enumerate(cm.tolist())}
+        mine = _cm(r[3])
+        zz = np.full(len(mine), np.nan)
+        for n, (x, y) in enumerate(mine.tolist()):
+            for dx, dy in ((0, 0), (1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (1, -1), (-1, 1), (-1, -1)):
+                k = idx.get((x + dx, y + dy))
+                if k is not None:
+                    zz[n] = z[k]
+                    break
+        miss = np.flatnonzero(np.isnan(zz))
+        if len(miss):
+            pts = cm.astype(np.float64)
+            for n in miss.tolist():
+                zz[n] = z[int(np.argmin(dnp.hypot(*(pts - mine[n].astype(np.float64)).T)))]
+        out.append(zz)
     return out

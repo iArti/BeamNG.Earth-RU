@@ -169,6 +169,18 @@ ROAD_ORDER = ("dirt", "gravel", "rock", "grass", "cobble", "paved")
 def grid_affine(lat, lon):
     """Least-squares affine map (lon, lat) -> (col, row) of a sample grid given by its lat / lon arrays
     (a 1 km block is affine to well under a centimetre). Returns a function (lon, lat) -> (col, row)."""
+    coef, lo0, la0 = grid_affine_coef(lat, lon)
+
+    def f(lon_, lat_):
+        B = np.stack([np.asarray(lon_, np.float64) - lo0, np.asarray(lat_, np.float64) - la0,
+                      np.ones(np.shape(lon_))], axis=-1)
+        cr = dnp.matmul(B, coef)
+        return cr[..., 0], cr[..., 1]
+    return f
+
+
+def grid_affine_coef(lat, lon):
+    """grid_affine's least squares: (coef (3, 2), lo0, la0), (col, row) = (lon - lo0, lat - la0, 1) @ coef."""
     lat = np.asarray(lat, np.float64)
     lon = np.asarray(lon, np.float64)
     h, w = lat.shape
@@ -178,13 +190,7 @@ def grid_affine(lat, lon):
     lo0, la0 = float(lo.mean()), float(la.mean())
     A = np.stack([lo - lo0, la - la0, np.ones_like(lo)], axis=1)
     coef, *_ = dnp.lstsq(A, np.stack([cc.ravel(), rr.ravel()], axis=1).astype(np.float64), rcond=None)
-
-    def f(lon_, lat_):
-        B = np.stack([np.asarray(lon_, np.float64) - lo0, np.asarray(lat_, np.float64) - la0,
-                      np.ones(np.shape(lon_))], axis=-1)
-        cr = dnp.matmul(B, coef)
-        return cr[..., 0], cr[..., 1]
-    return f
+    return coef, lo0, la0
 
 
 def _lonlat_boxes(feats):
@@ -496,21 +502,27 @@ PHOTO_TONE_GREEN = 10.0
 # whatever it is (Phoenix's Papago Freeway, tagged concrete, wears a dark rubberised asphalt overlay: luma 86-134),
 # its light flat colour where the photo has none. The markings stay out at the higher sample cap: the second pass
 # keeps samples within 22 luma of the first pass's tone.
-PHOTO_ROAD_TONE = {"dirt": (70.0, 150.0, 0.45, 0.6, 12.0, 0.0, 0.0, 0.0, 0.0),
-                   "gravel": (110.0, 190.0, 0.30, 0.6, 12.0, 0.0, 0.0, 0.0, 0.0),
-                   "cobble": (80.0, 150.0, 0.22, 0.75, 12.0, 0.0, 0.0, 0.0, 0.0),
-                   "concrete": (70.0, 205.0, 0.12, 0.8, 12.0, 215.0, 0.0, 0.0, 0.0),
-                   "paved": (55.0, 135.0, 0.14, 0.75, 12.0, 215.0, 150.0, 205.0, 0.11)}
+# The tenth column (earthfast 699, roadtone.rs green_cast; tq340): a kind's green-cast margin (0: none). Paved and
+# concrete tones in a green-cast aerial (NAIP: G over R by 4-5 even on gravel) kept that cast through the saturation
+# cap (pulled toward the tone's own hue): roads read olive, e.g. (110, 112, 101), and the wet look's darkening
+# multiplied the cast up. A paved or concrete tone's green-yellow excess, G - min(R, B) less twice what R is over G, is
+# held to this many 8-bit units (pulled toward its own grey, luma kept): greys, warm and reddish asphalt, bluish
+# concrete keep their tone. Dirt, gravel and cobble keep their own hues.
+PHOTO_ROAD_TONE = {"dirt": (70.0, 150.0, 0.45, 0.6, 12.0, 0.0, 0.0, 0.0, 0.0, 0.0),
+                   "gravel": (110.0, 190.0, 0.30, 0.6, 12.0, 0.0, 0.0, 0.0, 0.0, 0.0),
+                   "cobble": (80.0, 150.0, 0.22, 0.75, 12.0, 0.0, 0.0, 0.0, 0.0, 0.0),
+                   "concrete": (70.0, 205.0, 0.12, 0.8, 12.0, 215.0, 0.0, 0.0, 0.0, 4.0),
+                   "paved": (55.0, 135.0, 0.14, 0.75, 12.0, 215.0, 150.0, 205.0, 0.11, 4.0)}
 # BeamNG.Earth-RU: asphalt greyer where the photo round a road is coarse. In a city seen at Sentinel-2's 10 m the pixels
 # by a street are its buildings' roofs as much as its asphalt, and the paved tone came out beige: its saturation cap
 # lowered (a pale neutral concrete keeps its light band).
-PHOTO_ROAD_TONE["paved"] = (55.0, 135.0, 0.08, 0.75, 12.0, 215.0, 150.0, 205.0, 0.11)
+PHOTO_ROAD_TONE["paved"] = (55.0, 135.0, 0.08, 0.75, 12.0, 215.0, 150.0, 205.0, 0.11, 4.0)
 # BeamNG.Earth-RU: a stand-in photo (photo_roads simple: the block's quick photo, 2 m texels, shown until its own is
 # drawn) paints its asphalt in the flat PHOTO_ROAD_RGBA grey, none of the photo's tone. Its tone came from the coarse
 # imagery under it: where that is Sentinel-2's 10 m a street's pixels are its roofs and pavements as much as its asphalt,
 # and the roads showed beige until the finished photo turned them grey.
 STANDIN_FLAT_KINDS = ("paved",)
-PHOTO_ROADS_MAX_TEXEL = 2.0   # m per texel: coarser far tiles keep the photo's own roads (far, under a pixel wide)
+PHOTO_ROADS_MAX_TEXEL = 2.0     # m per texel: coarser far tiles keep the photo's own roads (far, under a pixel wide)
 PHOTO_ROAD_EDGE_M = 0.2         # m the photo's asphalt reaches past the drawn edge, under the edge decal's inner sliver (its
                                 # antialiased rim left a pale hair between the edge line and the decal)
 
@@ -999,15 +1011,50 @@ def unghost_square(rgb, frame, x0, y0, size, surface, widths=None):
     return photo_ghosts(rgb, frame, x0, y0, size, feats, surface.urban, widths)
 
 
-def _square_pads(frame, x0, y0, size, surface):
-    """The gas station pads (Surface.fuel_pads) of the cells around [x0, x0 + size]² of frame (never waits)."""
+class PadsShort(Exception):
+    """Surface.fuel_pads(strict=True): extra_pads (the runways) failed; rings: the pads collected before it (gas
+    stations, bus yards), painted by the far-tile process with the render not kept (earthd.Server.tile_pads)."""
+
+    def __init__(self, rings):
+        super().__init__("extra pads failed")
+        self.rings = rings
+
+
+def pads_key(pads):
+    """The far texture keys' part for a far tile's pad snapshot (earthd.Server.tile_pads: [(lat, lon)] rings, None,
+    or blockworker's PADS_SHORT forms): a hash of the set of rings, canonical: each ring's little-endian float64
+    bytes, sorted (the painters union the rings, so their order changes no texel, and the order the pads come in is
+    the dict's: a station published again moves to the end; Codex r276a P2c), the same on every platform. None and
+    [] are one constant: nothing painted either way (and the bulk restore's spec, farrestore, carries no pads: its
+    batch leaves out the tiles with pads now, earthd.Server.restore_far). blockworker._far_tile_key,
+    earthd.Server.tex_key (tq276)."""
+    import hashlib
+    h = hashlib.sha256(b"pads2")
+    rings = pads or ()
+    if isinstance(pads, str):           # (PADS_SHORT: painted without them, not kept)
+        h.update(b"|short:" + pads.encode())
+        rings = ()
+    elif isinstance(pads, tuple) and pads and isinstance(pads[0], str):     # ((PADS_SHORT, rings): the runways short)
+        h.update(b"|short:" + pads[0].encode())
+        rings = pads[1] or ()
+    parts = sorted(np.ascontiguousarray(la, "<f8").tobytes() + b";" + np.ascontiguousarray(lo, "<f8").tobytes()
+                   for la, lo in rings)
+    for b in parts:
+        h.update(b"|%d|" % len(b) + b)
+    return h.hexdigest()
+
+
+def _square_pads(frame, x0, y0, size, surface, strict=False):
+    """The gas station pads (Surface.fuel_pads) of the cells around [x0, x0 + size]² of frame (never waits; strict:
+    the runways failing raises PadsShort with the others)."""
     if not (getattr(surface, "gas_pads", False) or getattr(surface, "bus_pads", False)) \
             and getattr(surface, "extra_pads", None) is None:
         return []
     gx = x0 + np.array([0.0, size, 0.0, size, size / 2])
     gy = y0 + np.array([0.0, 0.0, size, size, size / 2])
     la, lo, _ = frame.enu_to_geodetic(gx, gy, np.zeros(5))
-    return surface.fuel_pads(np.asarray(la), np.asarray(lo))
+    return surface.fuel_pads(np.asarray(la), np.asarray(lo), strict=True) if strict else \
+        surface.fuel_pads(np.asarray(la), np.asarray(lo))
 
 
 # The near tiles' asphalt (mesh near-visual mode, where the tiles are the ground seen): a mask of the built
@@ -1019,19 +1066,47 @@ ROAD_MASK_KINDS = ("paved", "cobble", "concrete")
 
 
 def road_mask_name(texture):
-    """The road mask file beside a far tile's texture (far_<a>_<key>[_r<n>].dds -> far_<a>_<key>_road.dds)."""
-    import re
-    return re.sub(r"(_r\d+)?\.dds$", "_road.dds", texture)
+    """The road mask file beside a far tile's texture, one per texture revision (far_<a>_<key>[_r<n>].dds ->
+    far_<a>_<key>[_r<n>]_road.dds; the mod's satmat.maskOf). Each revision's own: a texture rendered again
+    (Server._retexture) has its own pad snapshot and road mask, and the engine caches textures by path, so a mask
+    shared by the revisions showed the earlier one's (Codex r276a P1)."""
+    return texture[:-4] + "_road.dds" if texture.endswith(".dds") else texture + "_road.dds"
 
 
-def road_mask(frame, x0, y0, size, px, surface, widths=None, corners=True):
+def put_road_mask(texture_path, mask):
+    """The one writer of a far texture's road mask file (road_mask_name(texture_path)), called by every render or
+    revisit-cache placement of that texture before the texture itself: the file is then always this texture's mask
+    or absent, never an earlier render's (the mod and the revisit keeps go by the file: satmat.maskOf; Codex r276a
+    P1). mask: a (px, px) uint8 coverage array (written, atomically), a kept file (revisit.Side: placed,
+    hard-linked) or None (no mask: an earlier one removed). The mask path when one is there now, else None: what
+    the caller's keep records (never a check of the file afterwards). earthd.Server.write_road_mask / make_tile /
+    the piece memo, blockworker.far_tile / _far_tile_ (tq276)."""
+    path = road_mask_name(texture_path)
+    if mask is None:
+        try:
+            os.remove(path)
+        except FileNotFoundError:
+            pass
+        return None
+    import revisit
+    if isinstance(mask, (revisit.Side, bytes)):    # (a kept file; the piece memo's copy of a sibling's bytes)
+        revisit.place(mask, path)
+    else:
+        import imagery as imagerymod
+        imagerymod.write_dds(path, np.repeat(np.asarray(mask)[..., None], 3, axis=2))
+    return path
+
+
+def road_mask(frame, x0, y0, size, px, surface, widths=None, corners=True, pads=None):
     """The built carriageways' coverage (px x px uint8, 255 on the road, antialiased) of a tile photo's square
     [x0, x0 + size]² (its gutter included: the mask lines up with it on UV0), or None (texels coarser than
     ROAD_MASK_MAX_TEXEL, no roads, no cell cached). corners: with the junctions' curb corners (corner_pads: 60 % of
-    a city block's mask time; the generated ground's regions go without them, genground.py)."""
+    a city block's mask time; the generated ground's regions go without them, genground.py). pads: the gas station
+    pads [(lat, lon)] drawn (a far tile's snapshot, earthd.Server.tile_pads, the one its texture and keys have);
+    None: the surface's own (_square_pads)."""
     if surface is None or size / max(px, 1) > ROAD_MASK_MAX_TEXEL:
         return None
-    pads = pads_mask(frame, x0, y0, size, px, _square_pads(frame, x0, y0, size, surface))
+    pads = pads_mask(frame, x0, y0, size, px, _square_pads(frame, x0, y0, size, surface) if pads is None else pads)
     lots = lots_mask(frame, x0, y0, size, px, _square_lots(frame, x0, y0, size, surface))
     feats = _square_roads(frame, x0, y0, size, surface)
     pavement = _photo_pavement(surface, frame, x0, y0, size, widths, px, px) if feats else None
@@ -1450,6 +1525,15 @@ def _name_only_squares(feats):
     return out
 
 
+def paint_natural(idx, lat, lon, land):
+    """The mapped natural ground (natural.py, BNE_NATURAL_GROUND: rock, scree, sand, beach, dune, glacier, wetland) and
+    the cliffs' rock bands (BNE_NATURAL_CLIFFS) on a block's material map; land: the land Features of its cells."""
+    import natural
+    mats = {"rock": ROCK, "loose": LOOSE, "sand": SAND, "snow": SNOW, "mud": MUD, "grass": GRASS, "forest": FOREST,
+            "bare": (DIRT, DUSTY, LOOSE, ROCK, SAND)}     # (the land cover's open ground: no vegetation, snow or water)
+    return natural.paint_ground(idx, lat, lon, land, mats, grid_affine_coef(lat, lon))
+
+
 def _paint(idx, lat, lon, feats_list, select, material):
     h, w = idx.shape
     to_px = grid_affine(lat, lon)
@@ -1567,6 +1651,89 @@ def photo_lawns(out_dir, ter_name, mask_names_, rgb):
     return k
 
 
+# Winter (snowcover.py, BNE_WINTER): a block's samples under deep snow (depth bin D3, 5 cm, and up; full cover) take
+# the snow layer (the plan's 3.1 "better" half): its detail texture and ground model, no 3D grass. Land layers only:
+# roads, paving and squares stay theirs (plowed or not is W3's), as do the wetlands' mud and the snow itself.
+SNOW_FROM = (GRASS, DUSTY, LOOSE, ROCK, LAWN, GOLF_ROUGH, GOLF_FAIRWAY, GOLF_GREEN, GOLF_BUNKER, DIRT, FOREST, DRYGRASS,
+             CROP, SAND)
+SNOW_DEPTH_BIN = 3
+SNOW_COVER = 230            # of 255
+SNOW_STEP = 4               # samples between the cover's evaluations (nearest in between: 4 m at 1 m squares)
+
+
+def _read_ter(path):
+    """(the file's bytes, n, offset of its layer map, its layer map in MATERIALS indices (row 0 = south), to_local)."""
+    with open(path, "rb") as f:
+        data = bytearray(f.read())
+    n = struct.unpack_from("<I", data, 1)[0]
+    off = 5 + 2 * n * n
+    lay = np.frombuffer(bytes(data[off:off + n * n]), np.uint8).reshape(n, n)
+    o = off + n * n + 4
+    names = []
+    for _ in range(struct.unpack_from("<I", data, off + n * n)[0]):
+        names.append(bytes(data[o + 1:o + 1 + data[o]]).decode())
+        o += 1 + data[o]
+    order = [m for m, _ in MATERIALS]
+    glob = [order.index(m) if m in order else DIRT for m in names]
+    to_glob = np.full(256, heightmap.TER_HOLE, np.uint8)
+    to_glob[:len(glob)] = glob
+    to_local = np.full(256, heightmap.TER_HOLE, np.uint8)
+    for li, gi in enumerate(glob):
+        to_local[gi] = li
+    return data, n, off, to_glob[lay], to_local
+
+
+def ter_heights(out_dir, ter_name, z_base, max_height, step=16):
+    """The block's heights (frame z) from its .ter, every step-th sample from the south-west one: (U [j north, i east],
+    n, the sample indices)."""
+    with open(os.path.join(out_dir, ter_name), "rb") as f:
+        data = f.read()
+    n = struct.unpack_from("<I", data, 1)[0]
+    q = np.frombuffer(data[5:5 + 2 * n * n], "<u2").reshape(n, n)
+    idx = np.arange(0, n, step)
+    return heightmap.heights(q[np.ix_(idx, idx)], z_base, max_height), n, idx
+
+
+def snow_layers(out_dir, ter_name, mask_names_, look, x0, y0, square):
+    """Winter: the block's land samples under deep snow (look: its earthfast.SnowLook, the photo's; sample (r from the
+    south, c) at (x0 + (c + 0.5) square, y0 + (r + 0.5) square) of the frame) moved to the snow layer when the .ter lists
+    it (write_ter's winter listing). Patches the .ter and the masks in place, atomically, as photo_lawns. Returns the
+    number of samples changed."""
+    path = os.path.join(out_dir, ter_name)
+    data, n, off, lay, to_local = _read_ter(path)
+    if to_local[SNOW] == heightmap.TER_HOLE:
+        return 0
+    land = np.isin(lay, SNOW_FROM)
+    if not land.any():
+        return 0
+    k = np.arange(0, n, SNOW_STEP)
+    cx, cy = np.meshgrid(x0 + (k + 0.5) * square, y0 + (k + 0.5) * square)
+    cov, dep = look.sample(np.ascontiguousarray(cx.ravel()), np.ascontiguousarray(cy.ravel()))
+    deep = ((np.asarray(dep) >= SNOW_DEPTH_BIN) & (np.asarray(cov) >= SNOW_COVER)).reshape(len(k), len(k))
+    if not deep.any():
+        return 0
+    deep = np.repeat(np.repeat(deep, SNOW_STEP, 0), SNOW_STEP, 1)[:n, :n]
+    change = deep & land
+    m = int(change.sum())
+    if not m:
+        return 0
+    before = set(np.unique(lay[change]).tolist())
+    lay = lay.copy()
+    lay[change] = SNOW
+    data[off:off + n * n] = to_local[lay].tobytes()
+    tmp = staging.tmp_for(path)
+    with open(tmp, "wb") as f:
+        f.write(data)
+    staging.replace(tmp, path)
+    north = lay[::-1]
+    for i in sorted(before | {SNOW}):
+        p = os.path.join(out_dir, mask_names_[i])
+        tmp = staging.tmp_for(p)
+        Image.fromarray(np.where(north == i, 255, 0).astype(np.uint8), "L").save(tmp, format="PNG", compress_level=1)
+        staging.replace(tmp, p)
+    return m
+
+
 def used_materials(idx):
     """The MATERIALS indices a block's .ter lists: those its samples use (holes aside), plus what photo_lawns may
     turn them into (LAWN -> DIRT, SNOW -> LOOSE), in MATERIALS order, DIRT last. Each distinct material a .ter lists costs
@@ -1649,6 +1816,11 @@ def write_ter(out_dir, name, qgrid, idx):
         heightmap.write_ter(os.path.join(out_dir, name), qgrid, None, [MATERIALS[DIRT][0]])
         return name, None
     used = used_materials(idx)
+    import snowcover
+    if snowcover.deep_possible() and SNOW not in used and np.isin(np.asarray(idx), SNOW_FROM).any():
+        # (winter: the snow layer listed for snow_layers, which patches the samples once the photo's snow is known;
+        # the message's slots are this list, so the snow samples take the block's photo too)
+        used = sorted(set(used) | {SNOW}, key=lambda m: (m == DIRT, m))
     heightmap.write_ter(os.path.join(out_dir, name), qgrid, idx, [MATERIALS[i][0] for i in used], used)
     return name, used
 
@@ -1672,17 +1844,23 @@ class Surface:
     def close(self):
         self.pool.shutdown(wait=False)
 
-    def _cached(self, key):
-        """The cell's land-cover Raster from the cache, None if absent (a fetch is queued) or no
+    def _cached(self, key, *, fetch=True):
+        """The cell's land-cover Raster from the cache, None if absent (queued only with fetch=True) or no
         coverage (open ocean: the layer is stored as missing)."""
+        return self._landcover(key, fetch=fetch)[0]
+
+    def _landcover(self, key, *, fetch=True):
+        """The raster and the completeness of this read, even if a queued fetch finishes immediately."""
         if not self.md.has(key, "landcover"):
-            self._queue(key)
-            return None
+            if fetch:
+                self._queue(key)
+            return None, False
         try:        # (mapdata's memory LRU: a far tile's road paint and every block read the same cells again)
-            return self.md.cell(key, layers=("landcover",), kind="background").layers.get("landcover")
+            layers = self.md.cell(key, layers=("landcover",), kind="background").layers
+            return layers.get("landcover"), "landcover" in layers
         except Exception as e:      # an unreadable cache file: like a missing one
             log.debug("surface: land cover of %s: %s: %s", key, type(e).__name__, e)
-            return None
+            return None, False
 
     def _queue(self, key, layers=("landcover",)):
         with self._lock:
@@ -1875,15 +2053,19 @@ class Surface:
         idx = paint_frontage_pads(idx, lat, lon, grass, GRASS)
         return paint_frontage_pads(idx, lat, lon, hard)
 
-    def fuel_pads(self, lat, lon):
+    def fuel_pads(self, lat, lon, strict=False):
         """[(lat (k,), lon (k,))] of the kept pads within the points' bounding box (the painters'; never waits), and
-        extra_pads' (the runways)."""
+        extra_pads' (the runways). strict: extra_pads failing raises PadsShort with the others (a far-tile process
+        told: PADS_SHORT)."""
         out = [r for _, rings in self.fuel_pad_items(lat, lon) for r in rings]
         if self.extra_pads is not None:
             try:
                 out += self.extra_pads(np.asarray(lat, np.float64), np.asarray(lon, np.float64))
-            except Exception as e:      # (no runways rather than no ground)
+            except Exception as e:      # (no runways rather than no ground; not kept, rule K)
                 log.debug("surface: extra pads: %s: %s", type(e).__name__, e)
+                revisit.fault(here=True)
+                if strict:
+                    raise PadsShort(out) from e
         return out
 
     def lots(self, lat, lon):
@@ -1921,19 +2103,44 @@ class Surface:
                 log.debug("surface: buildings of %s: %s: %s", key, type(e).__name__, e)
         return out
 
+    def natural_land(self, lat, lon):
+        """The "land" Features (natural.py) of the cells around the points that are cached; never waits (a missing
+        cell is fetched in the background and nothing built now is kept: revisit.fault)."""
+        lat = np.asarray(lat, np.float64)
+        lon = np.asarray(lon, np.float64)
+        out = []
+        for key in mapcells.cells_for_points(lat, lon):
+            if not self.md.has(key, "land"):
+                self._queue(key, ("land",))
+                revisit.fault()
+                continue
+            try:
+                out.append(self.md.cell(key, layers=("land",), kind="background").layers.get("land"))
+            except Exception as e:      # an unreadable cache file: like a missing one
+                log.debug("surface: land of %s: %s: %s", key, type(e).__name__, e)
+        return out
+
     def urban(self, lat, lon):
         """Built-up land cover (WorldCover 50) at the points: roads.road_specs's urban_fn. Uncached cells
         read as not built-up."""
         return self.classes(lat, lon)[0] == roadsmod.URBAN_CLASS
 
     @profile_step('Land cover')
-    def classes(self, lat, lon):
+    def classes(self, lat, lon, *, fetch=True, snapshot=False):
         """(WorldCover class per point, complete): 0 (no data) where the cell is not cached yet. The
-        land cover is read at the warped points (warp: organic borders)."""
+        land cover is read at the warped points (warp: organic borders). Distant cliffs
+        use fetch=False to read available cover without expanding the download area."""
         lat, lon = warp(lat, lon)
         fast.require(564, "land-cover raster samples")
+        if snapshot:
+            source = self._landcover if fetch else lambda key: self._landcover(key, fetch=False)
+            out, complete = fast._ef.landcover_samples(lat.ravel(), lon.ravel(), mapcells.cells_for_points(lat, lon),
+                                                       source, None, revisit.fault, mapcells.MAX_LAT, POLAR_CLASS)
+            return out.reshape(lat.shape), complete
+        source = self._cached if fetch else lambda key: self._cached(key, fetch=False)
+        missing = self._is_queued if fetch else lambda key: not self.md.has(key, "landcover")
         out, complete = fast._ef.landcover_samples(lat.ravel(), lon.ravel(), mapcells.cells_for_points(lat, lon),
-                                                   self._cached, self._is_queued, revisit.fault,
+                                                   source, missing, revisit.fault,
                                                    mapcells.MAX_LAT, POLAR_CLASS)
         return out.reshape(lat.shape), complete
 

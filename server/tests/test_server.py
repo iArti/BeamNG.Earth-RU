@@ -32,6 +32,7 @@ import protocol  # noqa: E402
 import farpvs  # noqa: E402
 import revisitpack  # noqa: E402
 import farfield as ff  # noqa: E402
+import genground  # noqa: E402
 import geodesy  # noqa: E402
 import heightmap  # noqa: E402
 import imagery  # noqa: E402
@@ -68,10 +69,10 @@ def cells(keys, cell=256.0):
 
 class FakeImagery(imagery.Imagery):
     """Imagery whose 'downloads' are synthetic tiles: seeded noise, red channel 60 for usgs and
-    140 for the EOX layers (no network). usgs has data only east of LON (so the chain falls back to eox2023
-    west of it); counts every load."""
+    140 for the global Sentinel-2 layer (no network). usgs has data only east of LON (so the chain falls back to
+    eox2016 west of it); counts every load."""
 
-    def __init__(self, cache_dir, chain=("usgs", "eox2023", "eox2016"), **kw):     # (no lazy NAIP: timing)
+    def __init__(self, cache_dir, chain=("usgs", "eox2016"), **kw):     # (no lazy NAIP: timing)
         super().__init__(cache_dir, chain, **kw)
         self.loads = 0
 
@@ -295,7 +296,7 @@ class ServerTest(ServerHarness):
         # --- teleport: anchor 1 with its first terrain at (0, 0) ---
         a1 = self.prepare_anchor(1, LAT, LON)
         self.assertEqual(set(a1), {"type", "requestId", "anchorId", "lat", "lon", "groundZ", "floorZ", "terrain",
-                                   "provisional"})
+                                   "provisional", "koppen"})
         self.assertFalse(a1["provisional"], "no grading here: the first block is the graded one")
         self.assertIsNone(a1["floorZ"], "not in a tunnel")
         aid = a1["anchorId"]
@@ -707,7 +708,9 @@ class ServerTest(ServerHarness):
             heights[cx] = os.path.basename(m["heightmap"])
             if n == 2:
                 c.send({"type": "commit_terrain", "anchorId": aid, "cx": cx, "cy": 0})
-        time.sleep(0.2)
+        end = time.monotonic() + 20             # (the cache's trimming deletes run on a thread: wait for them, not a fixed 0.2 s)
+        while time.monotonic() < end and len(glob.glob(os.path.join(self.server.out_dir, "hm_*.png"))) > earthd.HM_CACHE:
+            time.sleep(0.02)
         files = sorted(os.path.basename(p) for p in glob.glob(os.path.join(self.server.out_dir, "hm_*.png")))
         self.assertLessEqual(len(files), earthd.HM_CACHE, files)
         # Never deleted: the committed terrain, the two before it, the last two handed out.
@@ -924,6 +927,7 @@ class MeshServerTest(ServerHarness):
         quiet = self.c.drain(0.6)
         self.assertFalse([m for m in quiet if m["type"].startswith("far_")], quiet[:3])
 
+    @mock.patch.object(genground, "ON", False)      # (the 1 m photos' failures: BNE_GEN_GROUND=off)
     def test_imagery_failure_allocates_fallback_material_for_retexture(self):
         """Under temporary network trouble (online mode), tiles receive a pooled material and fallback
         texture so they can be retextured in-place via far_retex once the host recovers (ROADMAP)."""
@@ -945,6 +949,7 @@ class MeshServerTest(ServerHarness):
         self.assertTrue(shape["materials"][0]["name"].startswith("bngEarthFar_"))
         self.assertNotEqual(shape["meshes"][0]["tverts2"][0], 0)
 
+    @mock.patch.object(genground, "ON", False)      # (the 1 m photos' failures: BNE_GEN_GROUND=off)
     def test_offline_imagery_failure_falls_back_to_palette(self):
         """In offline mode, tiles keep the shared palette material (bnge_far_palette) with no per-tile
         material slot."""
@@ -966,6 +971,7 @@ class MeshServerTest(ServerHarness):
         self.assertEqual(shape["materials"][0]["name"], ff.MATERIAL)
         self.assertEqual(shape["meshes"][0]["tverts2"][0], 0)
 
+    @mock.patch.object(genground, "ON", False)      # (the 1 m photos' failures: BNE_GEN_GROUND=off)
     def test_temporary_full_breaker_outage_allocates_material_and_recovers_via_retex(self):
         """When all breakers are open during a full temporary outage (Fetcher.offline is True,
         but offline_flag is False), tiles still receive fallback material and recover in-place via
@@ -1361,11 +1367,21 @@ class DeleteQueueTest(unittest.TestCase):
             await asyncio.sleep(2.0)
         asyncio.run(run())
         self.assertTrue(os.path.exists(kept))
-        # ~40 files/s, evenly spaced (one per step): never more than a few in any 0.1 s
-        self.assertGreater(len(times), 1.5 * earthd.DELETE_MAX_RATE)
-        self.assertLess(len(times), 2.0 * earthd.DELETE_MAX_RATE + 5)
+        # The cap is an UPPER bound that must hold whatever the machine does; how close it gets is only a floor,
+        # because a loaded machine (the gate runs the heavy tests beside this one) wakes the loop late and the limiter
+        # then starts afresh instead of catching up (no burst): 36 and 54 deletes in the 2 s, not ~80 (gates 3 and 4,
+        # 2026-12-05). So: measured over the real elapsed time, never faster than the cap, evenly spaced, and running.
+        cap = earthd.DELETE_MAX_RATE
+        self.assertGreater(len(times), 0.25 * cap * 2.0, "the limiter delivers, at least a quarter of the cap")
         dt = np.diff(times)
-        self.assertGreater(float(np.median(dt)), 0.5 / earthd.DELETE_MAX_RATE)
+        elapsed = times[-1] - times[0]
+        self.assertLessEqual((len(times) - 1) / elapsed, 1.15 * cap, "never faster than the cap, over the real time")
+        self.assertGreater(float(np.median(dt)), 0.5 / cap)           # one per step: no burst
+        self.assertGreater(float(np.percentile(dt, 5)), 0.0)
+        # (a burst: any 0.5 s window holding far more than the cap allows)
+        w = 0.5
+        most = max(int(((np.array(times) >= t) & (np.array(times) < t + w)).sum()) for t in times)
+        self.assertLessEqual(most, 1.5 * cap * w + 2, "no burst in any half second")
 
     def test_a_slow_delete_does_not_hold_the_event_loop(self):
         """os.remove under a busy disk held the event loop 2.8 and 5.0 s after a teleport (2026-11-09): the file work
@@ -1395,6 +1411,10 @@ class DeleteQueueTest(unittest.TestCase):
                 t = now
                 if 0.2 < sum(gaps) < 0.3:
                     mesh.tiles[(1, "0_0_1")] = object()     # built again while the slow one held the thread
+            for _ in range(400):                # (then wait for the delete itself, up to 20 s: a loaded machine runs the 1 s one late)
+                if not os.path.exists(slow):
+                    break
+                await asyncio.sleep(0.05)
         asyncio.run(run())
         self.assertLess(max(gaps), 0.5, "the event loop kept running during a 1 s delete")
         self.assertFalse(os.path.exists(slow))
@@ -1457,7 +1477,11 @@ class GeoFilesTest(unittest.TestCase):
             with mock.patch.object(earthd.os, "listdir", counted):
                 for x in range(5, 9):
                     s.geo_dropped("roads", (x, 7), f"g17_{x}_7", grace=0.02)
-                await asyncio.sleep(1.0)
+                for _ in range(400):            # (wait for the batch's deletes, up to 20 s, not a fixed 1 s: a loaded machine runs it late)
+                    if not any(os.path.exists(os.path.join(s.out_dir, n)) for n in names):
+                        break
+                    await asyncio.sleep(0.05)
+                await asyncio.sleep(0.2)        # (a second listing would come with a later batch: leave room for it)
         asyncio.run(run())
         self.assertEqual(len([c for c in calls if c == s.out_dir]), 1, calls)
         for n in names:
@@ -1473,7 +1497,11 @@ class GeoFilesTest(unittest.TestCase):
         async def run():
             s.geo_dropped("roads", (5, 7), "g17_5_7", grace=0.05)
             s.geo_dropped("roads", (6, 7), "g17_6_7", grace=0.05)      # (another game still has it)
-            await asyncio.sleep(1.0)
+            for _ in range(400):                # (wait for the deletes themselves, up to 20 s: a loaded machine runs them late)
+                if not any(os.path.exists(os.path.join(s.out_dir, n)) for n in gone):
+                    break
+                await asyncio.sleep(0.05)
+            await asyncio.sleep(0.2)            # (room for a wrong delete of the held file)
         asyncio.run(run())
         for n in gone:
             self.assertFalse(os.path.exists(os.path.join(s.out_dir, n)), n)
@@ -1754,6 +1782,22 @@ class MachineProfileTest(unittest.TestCase):
             self.assertFalse(earthd.photo_process(8, False))
         with mock.patch.dict(os.environ, {"BNGE_PHOTO_PROCESS": "on"}):
             self.assertTrue(earthd.photo_process(4, True))
+
+    def test_far_processes_by_the_chosen_cores(self):
+        """tq248: the far-tile processes were sized from os.cpu_count() whatever server cores the player chose: at
+        most FAR_PER_CORE per chosen core; Auto as before."""
+        import budget
+        for cores, want in (("", 10), ("auto", 10), ("4", 8), ("2", 4), ("1", earthd.WORKERS), ("8", 10)):
+            a = self._args()
+            env = {"BNGE_SERVER_CORES": cores} if cores != "auto" else {}
+            with mock.patch.dict(os.environ, env), mock.patch.object(budget, "road_processes", return_value=4), \
+                    mock.patch.object(budget, "total_gb", return_value=34.4), \
+                    mock.patch.object(budget, "desktop_sizes", return_value=(0, 0, 0, 0, 16, 18)), \
+                    mock.patch.object(earthd.os, "cpu_count", return_value=16):
+                if cores == "auto":
+                    os.environ.pop("BNGE_SERVER_CORES", None)
+                earthd.machine_profile(a, False)
+            self.assertEqual(a.far_max, want, cores)
 
     def test_desktop(self):
         import budget

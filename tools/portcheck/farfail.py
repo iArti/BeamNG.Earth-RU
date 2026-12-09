@@ -94,7 +94,7 @@ def replay(root, scenario):
     with ExitStack() as cleanup:
         now = [1000.0]
         cls = Provider if scenario in ("provider", "provider_offline") else FakeNet
-        im = cls(str(root / "imagery"), serve, chain=("usgs", "eox2023"), clock=lambda: now[0])
+        im = cls(str(root / "imagery"), serve, chain=("usgs", "eox2016"), clock=lambda: now[0])
         cleanup.callback(im.close)
         net = im.fetcher
         server = earthd.Server(str(root), str(root / "cache"), imagery=None, net=net, credits=credits.Credits(),
@@ -144,7 +144,7 @@ def replay(root, scenario):
                 net.host(host).breaker.trip(60)
         for src in im.chain:
             if scenario == "breaker" or (scenario == "failover" and src.name == "usgs") or (
-                    scenario == "incomplete" and src.name == "eox2023"):
+                    scenario == "incomplete" and src.name == "eox2016"):
                 net.host(netfetch.host_of(src.url)).breaker.trip(60)
 
         # Observe the counts handed to the server, before conversion to the deduplicated credit IDs.
@@ -177,13 +177,26 @@ def replay(root, scenario):
                 info = server.make_tile(anchor, tile, server.tiles.get(key))
                 future = Future()
                 future.set_result(info)
-                server._tile_done(key, future)
+                tile_done(server, key, future)
                 record = tile_state(server, key, info, used, messages)
                 with patch.object(im, "strict", True):
                     record["worker"] = worker_texture(server, anchor, tile, root / f"{stage}-{tile.key}.dds")
                 records[f"{scenario}/{stage}/{tile.key}"] = record
             viewer.far.set_sent({t.key: t for t in tiles})
         return records
+
+
+def tile_done(server, key, future):
+    """Server._tile_done for a finished build: on a lease tree (far_owner, farowner.py) it takes the build's lease,
+    admitted and bound here as Server.tile does (Codex r259c S6: the two-argument call was a TypeError there); a dev
+    tree's two-argument signature otherwise."""
+    if not hasattr(server, "far_owner"):
+        return server._tile_done(key, future)
+    import farowner
+    with patch.object(server, "far_live", lambda ck: True):     # (this replay's anchor is not in server.anchors)
+        lease = farowner.admit(server, key, "build")
+    farowner.bind(server, lease, future)
+    return server._tile_done(key, future, lease)
 
 
 def main():

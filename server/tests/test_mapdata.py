@@ -34,6 +34,7 @@ import overture  # noqa: E402
 import rangeread  # noqa: E402
 import xproc  # noqa: E402
 import railtags  # noqa: E402
+import revisit  # noqa: E402
 
 railtags.LANES_ON = False       # (the lane shards are fetched per build: test_railtags; these count Overture's requests)
 import osmtagshards  # noqa: E402
@@ -774,6 +775,27 @@ class RasterLayerTest(Sources, SmallBlocks, unittest.TestCase):
         np.testing.assert_array_equal(ch.data, mf.canopy_value(cc, rr))
         self.assertLessEqual(t.count("dataforgood"), 1 + 4)   # header + at most one read per row of 4 tiles
 
+    def test_legacy_blended_canopy_not_read_without_bc(self):
+        # (Codex r384-vegkey r2 P1: BNE_BC_CANOPY once wrote LidarBC's blend to the plain folder; without the switch it
+        # was read there as Meta / WRI's, under the default key)
+        cache = os.path.join(self.tmp, "cache")
+        md, _ = self.mapdata(cache=cache)
+        arrays, _ = md.layer_arrays(mf.CELL, "canopy")
+        base = np.array(arrays["data"])
+        path = md.path(mf.CELL, "canopy")
+        blended = {k: np.array(v) for k, v in arrays.items()}
+        blended["data"] = np.full_like(base, 7)
+        blended["provenance"] = np.array(json.dumps(dict(mapdata.LIDAR_CANOPY)))
+        os.remove(path)
+        md._store(path, blended)
+        with mock.patch.object(maprasters, "BC_CANOPY", True):
+            self.assertTrue(mapdata._mode_ok("canopy", blended), "the blend in its own mode")
+        for fresh in (False, True):         # (its mirror, then another process's read of the file)
+            got, _ = (self.mapdata(cache=cache)[0] if fresh else md).layer_arrays(mf.CELL, "canopy")
+            np.testing.assert_array_equal(got["data"], base, "built again from Meta / WRI's")
+            self.assertNotEqual(json.loads(str(got["provenance"])).get("id"), mapdata.LIDAR_CANOPY["id"])
+        self.assertTrue(mapdata._mode_ok("landcover", blended), "only the canopy's")
+
     def test_missing_canopy_file(self):
         files = {k: v for k, v in self.files.items() if "dataforgood" not in k}
         md, t = self.mapdata(files)
@@ -881,25 +903,35 @@ class CacheTest(Sources, SmallBlocks, unittest.TestCase):
             self.assertEqual(md.warm([(mf.CELL, "roads"), (mf.CELL, "water"), (mf.CELL, "roads")]), 2)
         md._warm_ex.shutdown(wait=True)
         self.assertTrue(md.has(mf.CELL, "roads") and md.has(mf.CELL, "water"))
-        n = t.count()
+        n = t.count() - t.count("layercake")
         cd = md.cell(mf.CELL, ("roads", "water"))
         self.assertTrue(all(s["hit"] for s in cd.stats.values()))
-        self.assertEqual(t.count(), n)
+        self.assertEqual(t.count() - t.count("layercake"), n)   # (the OSM road tags: read at the decode, roads 10)
         with mock.patch.object(mapdata, "WARM_THREADS", 2):
             self.assertEqual(md.warm([(mf.CELL, "roads")]), 0)
         self.assertEqual(md._warming, set())
 
-    def test_a_deferred_osm_prefetch_is_not_cached(self):
-        # the OSM tags' host had no room for a prefetch: the roads are not built (prefetch False) rather than cached for
-        # good without their tags; on demand they are built without them
+    def test_a_deferred_osm_read_is_a_stand_in(self):
+        # roads 10: the layer file is Overture's alone, so the OSM tags' host having no room never stops it being built
+        # and kept; a decode whose tags could not be had is a stand-in (nothing kept is made of it: revisit fault) and
+        # is decoded again with them once STAND_IN_S is past
         import osmtags
         cache = os.path.join(self.tmp, "cache")
         md, _ = self.mapdata(cache=cache)
         with mock.patch.object(osmtags.OsmTags, "cell", side_effect=netfetch.Deferred("busy, prefetch dropped")):
-            self.assertFalse(md.prefetch(mf.CELL, ("roads",)))
-            self.assertFalse(md.has(mf.CELL, "roads"), "nothing cached")
-            self.assertIn("roads", md.cell(mf.CELL, ("roads",)).layers)
-        self.assertTrue(md.has(mf.CELL, "roads"))
+            self.assertTrue(md.prefetch(mf.CELL, ("roads",)))
+            self.assertTrue(md.has(mf.CELL, "roads"), "the Overture cell cached")
+            before = revisit.faults()
+            f = md.cell(mf.CELL, ("roads",)).layers["roads"]
+            self.assertIsNotNone(f.__dict__.get("_bnge_fallback"), "no tags of the run's source: a stand-in")
+            self.assertEqual(f.__dict__.get("_osm_built"), "none")
+            self.assertGreater(revisit.faults(), before)
+        with mock.patch.object(osmtags.OsmTags, "cell", return_value=({}, [])), \
+                mock.patch.object(mapdata, "STAND_IN_S", 0.0):
+            f = md.cell(mf.CELL, ("roads",)).layers["roads"]
+        self.assertIsNone(f.__dict__.get("_bnge_fallback"))
+        self.assertEqual(f.__dict__.get("_osm_built"), "layercake")
+        self.assertIn("osm_lanes", f.attrs, "the join's columns")
 
     def test_one_build_per_cell_across_processes(self):
         # two MapData over one cache (two of the server's processes): the second waits for the first's layer file
@@ -1154,6 +1186,71 @@ class ShedTest(unittest.TestCase):
                              rail_tags=spy("rail"), lane_tags=spy("lanes"), station_tags=spy("stations"))
         mapdata.MapData.clear_memory(md)
         self.assertEqual(sorted(cleared), ["lanes", "rail", "stations"])
+
+
+class BcCanopyTest(unittest.TestCase):
+    """BNE_BC_CANOPY (LidarBC's canopy blended into Meta / WRI's) keeps its canopy cells apart: a cell built in one mode
+    is never read in the other, nor is a CIP cell's (Meta / WRI's alone) taken for it (Codex r384-vegkey P1: the
+    vegetation's key moved with the switch, its canopy did not)."""
+
+    class Cip:
+        build = "b1"
+
+        def has_section(self, key, name):
+            return True
+
+    class NoSource(Exception):
+        pass
+
+    def md(self, d):
+        md = object.__new__(mapdata.MapData)
+        md.cache_dir, md.release, md.pmtiles = d, mf.RELEASE, None
+        md.cip = self.Cip()
+        md.rasters = mock.Mock(canopy=mock.Mock(side_effect=self.NoSource))
+        return md
+
+    def test_canopy_apart_in_bc_mode(self):
+        key = mapcells.CellKey(14, 2620, 6300)
+        with tempfile.TemporaryDirectory() as d, \
+                mock.patch.object(mapdata.cip, "layer_arrays", lambda r, k, name, kind: {"cip": np.array(True)}):
+            md = self.md(d)
+            plain = md.path(key, "canopy")
+            self.assertTrue(md.has(key, "canopy"))
+            self.assertIn("cip", mapdata.MapData._build(md, key, "canopy", "demand"))
+            self.assertEqual(md.layer_stamp(key, "canopy"), f"cip b1 {key}")
+            with mock.patch.object(maprasters, "BC_CANOPY", True):
+                self.assertNotEqual(md.path(key, "canopy"), plain, "a folder of its own")
+                self.assertEqual(md.path(key, "landcover"), mapdata.MapData.path(md, key, "landcover"))
+                self.assertFalse(md.has(key, "canopy"), "no CIP cell for it")
+                self.assertIsNone(md.layer_stamp(key, "canopy"))
+                with self.assertRaises(self.NoSource):
+                    mapdata.MapData._build(md, key, "canopy", "demand")       # (from the sources, not the CIP cell)
+                self.assertTrue(md.has(key, "landcover"), "the other layers still from their CIP cells")
+            self.assertEqual(md.path(key, "canopy"), plain)
+
+    def test_unreadable_index_gives_no_blend(self):
+        # (Codex r384-vegkey r4 P1: bc_ident hashed the indexes apart from the read; a failed read gave base canopy,
+        # kept under the healthy key. Now it raises, as a network failure does: nothing kept; read again next time)
+        key = mapcells.CellKey(14, 2620, 6300)
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(maprasters, "BC_CANOPY", True):
+            r = maprasters.Rasters(d, None, lidar_dir=d)
+            dem, dsm = r._bc
+            real = dsm._index_path
+            dsm._index_path = os.path.join(d, "missing.json.gz")
+            with self.assertRaises(netfetch.FetchError):
+                r.bc_canopy(key, None)
+            self.assertFalse(dsm.index_ok())
+            dsm._index_path = real
+            self.assertTrue(dsm.index_ok(), "read again, kept")
+            self.assertEqual(r.bc_canopy(key, None), (None, []))
+            dem._index_path = os.path.join(d, "cut.json.gz")
+            with open(real, "rb") as src, open(dem._index_path, "wb") as dst:
+                dst.write(src.read()[:200])                         # (a cut-short gzip: EOFError)
+            self.assertEqual(r.bc_canopy(key, None), (None, []), "outside the DSM's bounds: no DEM index needed")
+            inside = mapcells.CellKey(14, int((-123.37 + 180) / 360 * 16384), 5665)     # (Victoria, BC)
+            with self.assertRaises(netfetch.FetchError):
+                r.bc_canopy(inside, None)
+            self.assertFalse(dem.index_ok())
 
 
 class StoreLevelTest(unittest.TestCase):

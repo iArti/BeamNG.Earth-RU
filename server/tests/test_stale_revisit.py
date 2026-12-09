@@ -112,6 +112,119 @@ class GenerationsTest(unittest.TestCase):
             with mock.patch.dict(os.environ, {"BNGE_STALE_ANY_SWITCHES": "1"}):
                 self.assertTrue(revisit.older(self.d, now=1010.0))
 
+    def _older_of(self, gen, any_switches):
+        """older() over a file holding gen alone, the override BNGE_STALE_ANY_SWITCHES set or not: [gen's id] or []."""
+        with open(revisit._gens_path(self.d), "w", encoding="utf-8") as f:
+            json.dump([gen], f)
+        with mock.patch.dict(os.environ, {"BNGE_STALE_ANY_SWITCHES": "1"}):
+            if not any_switches:
+                del os.environ["BNGE_STALE_ANY_SWITCHES"]
+            return [g["id"] for g in revisit.older(self.d, now=10.0)]
+
+    def test_the_retired_rule_refuses_only_retired_outputs(self):
+        """(tq259 round 15, own adversarial pass on B1) The rule refuses no legitimate generation: the record register()
+        writes names its switches through the JSON file (the override's admission reads that list, not a hand-built
+        dict); plan tokens next to the retired one (rsh, rsm, rstx, rs7, xrst1) are not it; a production older() (no
+        override) serves a same-switch generation with or without names. And a register() over an older file keeps its
+        unnamed records as they were (no migration rewrites another generation's provenance)."""
+        cur = revisit.register(self.d, now=5.0)
+        with open(revisit._gens_path(self.d), encoding="utf-8") as f:
+            rec = json.load(f)[0]
+        self.assertEqual(rec["names"], sorted(n for n in os.environ if revisit.keyed_env(n)))
+        other = "0123456789abcdef" if cur["switches"] != "0123456789abcdef" else "fedcba9876543210"
+        written = []
+        for i, tail in enumerate(("", ".rsh16", ".rsh16.rsm", ".rstx", ".rs7", ".xrst1", ".rst")):
+            for j, (sw, named) in enumerate(((cur["switches"], True), (cur["switches"], False), (other, True))):
+                g = dict(rec, id=f"a{i}{j}".ljust(16, "0"), code=f"{i}{j}".ljust(40, "0"), plans=rec["plans"] + tail,
+                         switches=sw, t=4.0)
+                if not named:
+                    g.pop("names")
+                written.append(g)
+        with open(revisit._gens_path(self.d), "w", encoding="utf-8") as f:
+            json.dump(written, f)
+        stale_gens = revisit.STALE_GENS
+        self.addCleanup(setattr, revisit, "STALE_GENS", stale_gens)
+        revisit.STALE_GENS = 100
+        for override in (False, True):
+            env = {"BNGE_STALE_ANY_SWITCHES": "1"} if override else {}
+            with mock.patch.dict(os.environ, env):
+                if not override:
+                    os.environ.pop("BNGE_STALE_ANY_SWITCHES", None)
+                got = {g["id"] for g in revisit.older(self.d, now=10.0)}
+            for g in written:
+                with self.subTest(plans=g["plans"][len(rec["plans"]):], switches=g["switches"], named="names" in g,
+                                  override=override):
+                    want = not g["plans"].endswith(".rst") and (
+                        g["switches"] == cur["switches"] or (override and "names" in g))
+                    self.assertEqual(g["id"] in got, want)
+        # another start over that file: the other generations' records unchanged (unnamed ones stay unnamed)
+        revisit.register(self.d, now=6.0)
+        with open(revisit._gens_path(self.d), encoding="utf-8") as f:
+            kept = {g["id"]: g for g in json.load(f)}
+        for g in written[:revisit.GENS_KEPT - 1]:
+            if g["id"] in kept:
+                self.assertEqual(kept[g["id"]], g)
+
+    def test_a_retired_output_is_never_an_older_version(self):
+        """(tq259 round 15, Codex r259o-roadfix B1) An older generation is admitted (older(), the producer) and read
+        (readable(): every kind's alias and the terrain block's stale_hit, the consumers) only when every key part it
+        carries names an output this code still makes. Round 13's tunnel record is retired: a generation made with
+        BNE_ROADSYS_TUNNELS=on (its plans ".rst7", its switches another hash) was admitted under the tests' override
+        and its road tiles and stored hole masks served. Each case alone, with and without the override."""
+        os.makedirs(os.path.dirname(revisit._gens_path(self.d)), exist_ok=True)
+        cur = revisit.generation()
+        other = "0123456789abcdef" if cur["switches"] != "0123456789abcdef" else "fedcba9876543210"
+
+        def gen(i, plans_tail="", switches=None, names=None):
+            g = dict(cur, id=f"g{i:015d}", code=f"{i:040d}", block=f"b{i}", t=5.0,
+                     switches=cur["switches"] if switches is None else switches)
+            g["plans"] = cur["plans"] + plans_tail
+            g.pop("names", None)
+            if names is not None:
+                g["names"] = list(names)
+            return g
+
+        live = sorted(n for n in os.environ if revisit.keyed_env(n))
+        # (why, generation, admitted without the override, admitted with it)
+        cases = [
+            ("same switches, written before generations named theirs", gen(1), True, True),
+            ("same switches, named", gen(2, names=live), True, True),
+            ("other switches, named, all live", gen(3, switches=other, names=live + ["BNE_SOME_SWITCH"]), False, True),
+            ("other switches, not named: their provenance unknown", gen(4, switches=other), False, False),
+            ("retired: round 13's tunnels on, .rst7, other switches, not named", gen(5, ".rsh16.rsm.rst7", other),
+             False, False),
+            ("retired plan part under the same switches", gen(6, ".rst7"), False, False),
+            ("retired plan part, named live", gen(7, ".rst5", other, live), False, False),
+        ]
+        for n in revisit.NOT_SWITCHES:       # (keyed as a build switch once, retired since)
+            cases.append((f"retired name {n}", gen(100 + len(cases), switches=other, names=live + [n]), False, False))
+        for why, g, plain, override in cases:
+            with self.subTest(why):
+                self.assertEqual(self._older_of(g, False), [g["id"]] if plain else [], "older() without the override")
+                self.assertEqual(self._older_of(g, True), [g["id"]] if override else [], "older() with the override")
+                if why.startswith("retired"):
+                    # the consumers refuse it too, whoever made the scope's list
+                    for kind in revisit.READ_FORMAT:
+                        self.assertFalse(revisit.readable(g, kind), kind)
+                    k = revisit.key("roadsg", "x", why)
+                    revisit._alias("roadsg", k, ("x", why), [g])
+                    self.assertEqual(revisit._alts[k], [], "no alias key under a retired generation")
+                    stub = mock.Mock(probe=True, seat=None, cells=[], dir=self.d)
+                    stub.latest.return_value = {"code": g["block"], "plans": g["plans"], "block": "00", "chunks": []}
+                    stub._read.return_value = "served"
+                    with mock.patch.object(os, "utime"):
+                        self.assertIsNone(blockcache.Build.stale_hit(stub, g), "a retired generation's terrain block")
+        # (the same stub serves a live generation's block: the refusals above are the generation's, not the stub's)
+        g = gen(1)
+        stub = mock.Mock(probe=True, seat=None, cells=[], dir=self.d)
+        stub.latest.return_value = {"code": g["block"], "plans": g["plans"], "block": "00", "chunks": []}
+        stub._read.return_value = "served"
+        with mock.patch.object(os, "utime"):
+            self.assertEqual(blockcache.Build.stale_hit(stub, g), "served")
+        self.assertTrue(revisit.readable(g, "roadsg"))
+        # this generation's record names its live build switches (what the override's admission reads)
+        self.assertEqual(revisit.generation().get("names"), live)
+
     def test_off_switch_and_not_a_build_switch(self):
         revisit.register(self.d, now=0.0)
         with _Bump("b"):
@@ -571,7 +684,7 @@ class StaleSwapTest(unittest.TestCase):
     of tiles the mod has is held back until 'swap_done'; a block that comes out the same is not sent; any failure is
     swap_abort and the older version whole."""
 
-    def make(self, block_same=False, mod_ok=True, mod_answers=True, build_fails=False, skins=2, contents=1):
+    def make(self, block_same=False, mod_ok=True, mod_answers=True, build_fails=False, skins=2, contents=1, oversized=False, legacy_update=False):
         import asyncio
         import collections
         import types
@@ -608,6 +721,7 @@ class StaleSwapTest(unittest.TestCase):
 
         class Tracker:
             geo = True
+            swap_error = None
 
             def __init__(self):
                 self.redo, self.building, self.swap, self.swap_staged, self.held = set(), set(), None, 0, []
@@ -622,6 +736,9 @@ class StaleSwapTest(unittest.TestCase):
                     conn.send({"type": "roads_skin", "key": f"g{i}", "swap": self.swap})
                     self.swap_staged += 1
                 self.held = [{"type": "roads_tile", "key": f"g{i}"} for i in range(contents)]
+
+            def seal_swap(self):
+                events.append(("sealed", self.swap))
 
             def swap_end(self, ok):
                 events.append(("tracker end", ok))
@@ -652,6 +769,53 @@ class StaleSwapTest(unittest.TestCase):
                 f.set_result(fn(*a))
                 return f
         server.ui_pool = Inline()
+        if legacy_update:
+            import geotiles, roads
+            conn.roads = tr = roads.GeoTracker()
+            self.addCleanup(tr.close)
+            frame = geodesy.EnuFrame(40., 10.)
+            target = geotiles.tile_of(40., 10.)
+            tr.aid, tr.frame = 7, frame
+            tr.sent.add(target)
+            tr.skins.add(target)
+            tr.info[target] = {"h": "A"}
+            def pose():
+                tr.on_pose(conn, 7, 0, 0, _Loop(),
+                           lambda *_: {"content": ("tile", 1, {"h": "B"}, []), "skin": ("skin", {"h": "B"})},
+                           frame=frame)
+            def legacy_send(m):
+                send(m)
+                if m["type"] == "swap_begin":
+                    loop.call_soon(pose)
+                if m["type"] == "swap_end":
+                    tr.again([target])
+                    tr.reskin([target])
+                    pose()
+            conn.send = legacy_send
+        if oversized:
+            import blockworker
+            import geotiles
+            import roads
+            conn.road_patch = True
+            server.vfs_dir = "/s"
+            conn.SWAP_BUILD_S = 0.5
+            conn.roads = tr = roads.GeoTracker()
+            self.addCleanup(tr.close)
+            frame = geodesy.EnuFrame(40., 10.)
+            target = geotiles.tile_of(40., 10.)
+            tr.aid, tr.frame = 7, frame
+            tr.sent.add(target)
+            tr.info[target] = {"h": "owned"}
+            def build(aid, gx, gy, content, skin, exact):
+                name = blockworker.geo_names(geotiles.key(gx, gy))["json"]
+                with open(os.path.join(d, name), "wb") as f:
+                    f.truncate((64 << 20) + 1)
+                return {"content": ("/s/" + name, 1, {"h": "large"}, [])}
+            def swap_send(m):
+                send(m)
+                if m["type"] == "swap_begin":
+                    loop.call_soon(lambda: tr.on_pose(conn, 7, 0, 0, _Loop(), build, frame=frame))
+            conn.send = swap_send
         ok = loop.run_until_complete(earthd.Connection.stale_swap(conn, anchor, gen, 0.0))
         return ok, anchor, server, conn, sent, events, key
 
@@ -680,6 +844,27 @@ class StaleSwapTest(unittest.TestCase):
         # the content, the trees and the signs only after the mod's commit
         self.assertLess(events.index(("tracker end", True)), events.index(("veg redo",)))
         self.assertEqual(sent.index(next(m for m in sent if m["type"] == "roads_tile")), len(sent) - 1)
+
+    def test_oversized_manifest_aborts_without_retry(self):
+        import earthd, roads
+        with mock.patch.object(roads, "BUILD_PER_POSE", 1):
+            ok, anchor, _, conn, sent, _, _ = self.make(oversized=True)
+        self.assertFalse(ok)
+        self.assertEqual(sent[-1]["type"], "swap_abort")
+        self.assertEqual(getattr(anchor, "stale_terminal", None), "road manifest too large")
+        self.assertFalse(conn.roads.retry)
+        with self.assertRaisesRegex(RuntimeError, "manifest too large"):
+            earthd.Server.stale_wait_swap(None, anchor, 0, 0)
+
+    def test_legacy_sealed_before_final_count(self):
+        import roads
+        with mock.patch.object(roads, "BUILD_PER_POSE", 1):
+            ok, _, _, conn, sent, _, _ = self.make(legacy_update=True)
+        self.assertTrue(ok)
+        final = next(m for m in sent if m["type"] == "swap_end")
+        staged = [m for m in sent if m["type"] == "roads_skin" and "swap" in m]
+        self.assertEqual(len(staged), final["skins"])
+        self.assertFalse(conn.roads.sent, "fuel invalidation becomes due after the acknowledgement")
 
     def test_a_block_that_did_not_change_is_not_sent(self):
         ok, anchor, server, conn, sent, events, key = self.make(block_same=True)

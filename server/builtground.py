@@ -32,7 +32,7 @@ PASSAGE_M = 4.0                 # gaps between buildings up to this wide closed 
 YARD_MAX_M2 = 1500.0            # enclosed yards up to this area are paved (a well courtyard; a block garden is not)
 # The paving's tone (surface.PHOTO_ROAD_TONE's row): mostly the flat pavement grey, a little of the photo's own (its pixels
 # by a wall are the roof's): a low share and saturation cap, no light band
-GROUND_TONE = (55.0, 125.0, 0.05, 0.3, 12.0, 215.0, 0.0, 0.0, 0.0)
+GROUND_TONE = (55.0, 125.0, 0.05, 0.3, 12.0, 215.0, 0.0, 0.0, 0.0, 4.0)
 GREEN = 12                      # 2 G - R - B at least: the photo's greenery (lawns, trees), left as it is
 YARD_GRID_M = 2.0               # the yards are found on a grid this coarse (m per cell)
 AO_M = 3.0

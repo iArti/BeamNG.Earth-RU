@@ -74,6 +74,10 @@ class FakeMapData:
 
     def __init__(self):
         self.cd, self.crowns, self.lonlat = cell_data()
+        self.osmtags = "layercake"
+
+    def versions(self):
+        return {"pipeline": 1, "overture": self.release, "osmtags": self.osmtags}
 
     def cell(self, key, layers=None, kind="demand"):
         if tuple(key)[1:] == (KEY.x, KEY.y):
@@ -441,8 +445,8 @@ class FlatTileTest(unittest.TestCase):
                 old = json.load(fh)
             with open(os.path.join(tmp, "veg_7_-1_2.flat.json")) as fh:
                 new = json.load(fh)
-        self.assertEqual(old, {"groups": list(veg.GROUPS), "items": rows})        # an older mod's: unchanged
-        self.assertEqual(new, {"groups": list(veg.GROUPS), "stride": veg.FLAT_STRIDE, "flat": rows[0] * 3})
+        self.assertEqual(old, {"groups": veg.groups_list(), "items": rows})        # an older mod's: unchanged
+        self.assertEqual(new, {"groups": veg.groups_list(), "stride": veg.FLAT_STRIDE, "flat": rows[0] * 3})
         self.assertEqual(veg.FLAT_STRIDE, len(rows[0]))
 
 
@@ -480,10 +484,11 @@ class DemFailedTest(unittest.TestCase):
         import tempfile
         with tempfile.TemporaryDirectory() as tmp:
             v = veg.Vegetation(None, cache_dir=tmp)
-            v._path = lambda x, y: os.path.join(tmp, f"{x}_{y}.npz")
+            v._path = lambda x, y, folder=None: os.path.join(tmp, f"{x}_{y}.npz")
 
             def build(x, y, fail):
-                v._tl.dem_failed = fail
+                if fail:
+                    v._short()
                 return veg.Items(*(np.zeros(0) for _ in range(9)))
             v._build = lambda x, y: build(x, y, True)
             v._load(1, 2)
@@ -491,6 +496,250 @@ class DemFailedTest(unittest.TestCase):
             v._build = lambda x, y: build(x, y, False)
             v._load(1, 2)
             self.assertTrue(os.path.exists(v._path(1, 2)), "answered: kept")
+
+
+class CellKeyTest(unittest.TestCase):
+    """tq384: a cell's file is keyed by every input that changes its items (Vegetation._ident): a road's drawn width
+    that changed with the weekly OSM tags, the roads' facts format, the measured widths, the DEM or a build switch moved no
+    key, so trees masked against the old carriageway stood in the new lanes for good. A cell built short of an input is
+    not kept, nor is what is built from it."""
+
+    def setUp(self):
+        import revisit
+        import tempfile
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.addCleanup(revisit._switches.clear)
+        revisit._switches.clear()
+
+    @staticmethod
+    def md():
+        """FakeMapData without its road (the fake's Features are too thin for roads.road_specs, which then fails: a
+        short cell)."""
+        md = FakeMapData()
+        md.cd = SimpleNamespace(bounds=md.cd.bounds, layers=dict(md.cd.layers, roads=None))
+        return md
+
+    def path(self, md=None, **settings):
+        v = veg.Vegetation(md or self.md(), self.tmp.name)
+        for k, val in settings.items():
+            setattr(v, k, val)
+        return v._path(KEY.x, KEY.y)
+
+    def test_key_moves_with_each_input(self):
+        import os
+        from unittest import mock
+        import revisit
+        import roads
+        base = self.path()
+        self.assertIsNotNone(base)
+        self.assertEqual(base, self.path(), "the same inputs: the same file")
+        md = self.md()
+        md.osmtags = "2026-12-07"
+        self.assertNotEqual(self.path(md), base, "the weekly OSM tag build")
+        with mock.patch.object(roads, "FACTS_FORMAT", roads.FACTS_FORMAT + 1):
+            self.assertNotEqual(self.path(), base, "the roads' facts format")
+        with mock.patch.object(roads, "MEASURED_SPECS", "measured-old"):
+            self.assertNotEqual(self.path(), base, "the measured widths' specs' version (Codex r384-vegkey r4 P1)")
+        self.assertNotEqual(self.path(widths=object()), base, "the measured widths")
+        self.assertNotEqual(self.path(surface=object()), base, "the built-up land rule")
+        self.assertNotEqual(self.path(dem=object()), base, "the DEM")
+        with mock.patch.dict(os.environ, {"BNE_RACEWAY_DIG": "on"}):
+            revisit._switches.clear()
+            self.assertNotEqual(self.path(), base, "a build switch")
+        revisit._switches.clear()
+        self.assertEqual(self.path(), base)
+        self.assertIsNone(veg.Vegetation(None, self.tmp.name)._path(KEY.x, KEY.y), "no map data identity: not kept")
+
+    def test_live_verdicts_not_kept_and_bc_indexes_keyed(self):
+        # (Codex r384-vegkey r3 P1: BNE_ROADSURF_NOW's live verdicts; LidarBC's indexes, a repaired one, the same key)
+        from unittest import mock
+        import maprasters
+        import roadsurf
+        base = self.path()
+        with mock.patch.object(roadsurf, "ON", True), mock.patch.object(roadsurf, "NOW", True):
+            self.assertIsNone(self.path(), "live verdicts: not kept")
+        with mock.patch.object(maprasters, "BC_CANOPY", True):
+            with mock.patch.object(maprasters, "_BC_IDENT", ["aaaa"]):
+                a = self.path()
+            with mock.patch.object(maprasters, "_BC_IDENT", ["xbbbb"]):
+                b = self.path()
+        self.assertEqual(len({base, a, b}), 3)
+        self.assertEqual(maprasters.bc_ident(), maprasters.bc_ident())
+        self.assertNotIn("x", maprasters.bc_ident(), "both indexes read")
+
+    def test_old_inputs_cell_not_found(self):
+        import os
+        v = veg.Vegetation(self.md(), self.tmp.name)
+        v.cell(KEY)
+        self.assertTrue(os.path.exists(v._path(KEY.x, KEY.y)))
+        self.assertTrue(v.ready(KEY))
+        md = self.md()
+        md.osmtags = "2026-12-07"
+        w = veg.Vegetation(md, self.tmp.name)
+        self.assertFalse(w.ready(KEY), "built on the old tags: not this one's")
+        md.osmtags = "layercake"                        # (the same instance, its inputs changed back and forth)
+        self.assertTrue(w.ready(KEY))
+        md.osmtags = "2026-12-07"
+        self.assertFalse(w.ready(KEY))
+
+    def short_md(self, layer):
+        whole = self.md()
+
+        class Short(FakeMapData):
+            def __init__(self):
+                self.cd, self.osmtags = whole.cd, whole.osmtags
+
+            def cell(self, key, layers=None, kind="demand"):
+                if layer in (layers or ()) and "canopy" not in layers:      # (a neighbour's, the land use)
+                    raise IOError("not at hand")
+                return super().cell(key, layers, kind)
+        return Short()
+
+    def test_cell_built_short_not_kept(self):
+        import os
+        import revisit
+        for md in (self.short_md("land_use"), self.short_md("water")):
+            with self.subTest(type(md)):
+                v = veg.Vegetation(md, self.tmp.name)
+                with revisit.scope() as b:
+                    v.cell(KEY)
+                self.assertFalse(b.complete, "what is built from it is not kept either")
+                self.assertFalse(os.path.exists(v._path(KEY.x, KEY.y)), "a read failed: the cell not kept")
+                with revisit.scope() as b:
+                    v.cell(KEY)                         # (from memory)
+                self.assertFalse(b.complete, "a short cell from memory faults its taker too")
+        v = veg.Vegetation(self.md(), self.tmp.name)
+        with revisit.scope() as b:
+            v.cell(KEY)
+        self.assertTrue(b.complete)
+        self.assertTrue(os.path.exists(v._path(KEY.x, KEY.y)), "whole: kept")
+        with revisit.scope() as b:
+            v.cell(KEY)
+        self.assertTrue(b.complete)
+
+    def test_fault_in_build_not_kept_and_retried(self):
+        import os
+        from unittest import mock
+        import revisit
+        v = veg.Vegetation(self.md(), self.tmp.name)
+        real, calls = v._build, []
+
+        def build(x, y):
+            calls.append((x, y))
+            if len(calls) == 1:
+                revisit.fault()                         # (a layer that stood in for another, the land cover queued)
+            return real(x, y)
+        v._build = build
+        v.cell(KEY)
+        self.assertFalse(os.path.exists(v._path(KEY.x, KEY.y)))
+        v.cell(KEY)
+        self.assertEqual(len(calls), 1, "served from memory meanwhile")
+        with mock.patch.object(veg, "SHORT_RETRY_S", -1.0):
+            v.cell(KEY)
+        self.assertEqual(len(calls), 2, "built again after SHORT_RETRY_S")
+        self.assertTrue(os.path.exists(v._path(KEY.x, KEY.y)), "whole this time: kept")
+
+
+    def test_key_moves_with_the_layer_versions(self):
+        # (Codex r384-vegkey P1: MapData.path reads roads.<n> by LAYER_VERSIONS, not in MapData.versions)
+        from unittest import mock
+        import mapdata
+        base = self.path()
+        with mock.patch.dict(mapdata.LAYER_VERSIONS, {"roads": mapdata.LAYER_VERSIONS["roads"] + 1}):
+            self.assertNotEqual(self.path(), base)
+        self.assertEqual(self.path(), base)
+
+    @staticmethod
+    def long_road(cls="residential"):
+        """A road layer of one segment whose first point is three cells west of KEY and which crosses KEY (a segment is
+        kept whole in every cell it touches: its home cell, its first point's, any distance away)."""
+        import mapgeom
+        w = mapcells.CellKey(KEY.z, KEY.x - 3, KEY.y).bounds()
+        b = KEY.bounds()
+        lat = (b[1] + b[3]) / 2
+        pts = [((w[0] + w[2]) / 2, lat), ((b[0] + b[2]) / 2, lat)]
+        rt = lambda dt: mapgeom.RuleTable(np.zeros(0, np.int32), np.zeros(0, dt), np.zeros(0, np.float32),  # noqa: E731
+                                          np.zeros(0, np.float32))
+        return mapgeom.Features(
+            layer="roads", ids=np.array(["long"]), kind=np.full(1, mapgeom.LINE, np.uint8),
+            part_off=np.array([0, 1], np.int64), ring_off=np.array([0, 1], np.int64),
+            coord_off=np.array([0, 2], np.int64), lonlat=np.array(pts, np.float64),
+            attrs={"class": np.array([cls]), "subtype": np.array(["road"])},
+            rules={"surface": rt("<U32"), "width": rt(np.float32), "level": rt(np.float32), "flags": rt("<U8"),
+                   "subclass": rt("<U8")})
+
+    def test_rs_cells_follow_a_roads_home_any_distance_away(self):
+        # (Codex r384-vegkey r2 P1: a 5 x 5 ring round the cell missed a segment whose first point is further)
+        from unittest import mock
+        import roadsurf
+        far = str(mapcells.CellKey(KEY.z, KEY.x - 3, KEY.y))
+        with mock.patch.object(roadsurf, "ON", True):
+            self.assertEqual(veg.rs_cells([None, self.long_road()]), [far])
+            self.assertEqual(veg.rs_cells([self.long_road("primary")]), [], "a class the aerial does not judge")
+        with mock.patch.object(roadsurf, "ON", False):
+            self.assertEqual(veg.rs_cells([self.long_road()]), [])
+
+    def test_kept_cell_rebuilt_when_its_roads_verdicts_move(self):
+        # (Codex r384-vegkey P1, r2 P1: a verdict learned on one drive changes a road's width and sidewalks on the next
+        # start; the road's home cell is three cells away)
+        import json
+        import os
+        from unittest import mock
+        import roadsurf
+        store = os.path.join(self.tmp.name, "rs")
+        far = mapcells.CellKey(KEY.z, KEY.x - 3, KEY.y)
+        real = veg.rs_cells
+        with mock.patch.object(roadsurf, "ON", True), mock.patch.object(roadsurf, "cache_dir", lambda: store), \
+                mock.patch.object(roadsurf, "t0", lambda: float("inf")), \
+                mock.patch.object(roadsurf, "_entries", {}), mock.patch.object(roadsurf, "_digests", {}), \
+                mock.patch.object(veg, "rs_cells", lambda layers: real([self.long_road()])):
+
+            def verdict(kind):
+                p = roadsurf._path(far)
+                os.makedirs(os.path.dirname(p), exist_ok=True)
+                with open(p, "w") as fh:
+                    json.dump({"v": {"long": [kind, 1.0]}}, fh)
+                roadsurf._entries.clear()
+                roadsurf._digests.clear()
+
+            def builds():
+                v = veg.Vegetation(self.md(), self.tmp.name)
+                real_build, n = v._build, []
+                v._build = lambda x, y: n.append(1) or real_build(x, y)
+                it = v.cell(KEY)
+                return len(n), it, v
+            n, it, v = builds()
+            self.assertEqual(n, 1)
+            self.assertEqual(v._path(KEY.x, KEY.y), self.path(), "the verdicts not in the file's name")
+            self.assertEqual(veg.Vegetation.rs_of(it), ([str(far)], ""))
+            self.assertEqual(builds()[0], 0, "the same verdicts: the kept file")
+            verdict(roadsurf.UNPAVED)
+            n, it, _ = builds()
+            self.assertEqual(n, 1, "a verdict learned since at the road's home: built again")
+            tag = veg.Vegetation.rs_of(it)[1]
+            self.assertTrue(tag.startswith("rs"))
+            n, it, _ = builds()
+            self.assertEqual((n, veg.Vegetation.rs_of(it)), (0, ([str(far)], tag)), "kept with the new verdicts")
+            verdict(roadsurf.PAVED)
+            self.assertEqual(builds()[0], 1)
+
+    def test_short_cell_not_ready_past_its_retry(self):
+        # (Codex r384-vegkey P2: the warm thread and genground's build_soon skipped a short cell kept in memory)
+        from unittest import mock
+        v = veg.Vegetation(self.short_md("water"), self.tmp.name)
+        self.assertIsNone(v.peek(KEY), "nothing built")
+        v.cell(KEY)
+        self.assertTrue(v.ready(KEY), "served meanwhile")
+        self.assertTrue(v.is_short(KEY), "genground keeps its photo pending")
+        self.assertIsNotNone(v.peek(KEY))
+        with mock.patch.object(veg, "SHORT_RETRY_S", -1.0):
+            self.assertFalse(v.ready(KEY), "to be built again")
+        w = veg.Vegetation(self.md(), self.tmp.name)
+        w.cell(KEY)
+        self.assertFalse(w.is_short(KEY))
+        with mock.patch.object(veg, "SHORT_RETRY_S", -1.0):
+            self.assertTrue(w.ready(KEY), "a whole cell stays ready")
 
 
 class ClumpTest(unittest.TestCase):
@@ -625,10 +874,10 @@ class WarmTest(unittest.TestCase):
         from unittest import mock
         with tempfile.TemporaryDirectory() as tmp:
             v = veg.Vegetation(None, cache_dir=tmp)
-            v._path = lambda x, y: os.path.join(tmp, f"{x}_{y}.npz")
+            v._path = lambda x, y, folder=None: os.path.join(tmp, f"{x}_{y}.npz")
             built = []
 
-            def load(x, y):
+            def load(x, y, folder=None):
                 built.append((x, y))
                 open(v._path(x, y), "wb").close()
                 return veg.Items(*(np.zeros(0) for _ in range(9)))
@@ -727,16 +976,17 @@ class VineyardTest(unittest.TestCase):
         frame, feats, ring, chm, clear = self._field([0, 200, 260, 60, 0], [0, 0, 60, 60, 0])
         it = veg.vineyard_items(feats, chm, clear, None)
         self.assertGreater(len(it), 60)
-        self.assertTrue(np.all(it.group == veg.G_VINE))
+        self.assertTrue(np.all((it.group == veg.G_VINE) | (it.group == veg.G_VINE_ROW)))
+        self.assertGreater(int(np.sum(it.group == veg.G_VINE)), 30, "the groups inside")
         yaw = np.asarray(it.yaw) % 180.0
         self.assertTrue(np.all(np.minimum(yaw, 180.0 - yaw) < 0.5), "rows along the long sides")
         from polygon import Path
         x, y = veg._to3857(ring[:, 0], ring[:, 1])
         path = Path(np.column_stack([x, y]))
         cx, cy = veg._to3857(it.lon, it.lat)
-        k = (veg.VINE_ALONG_M / 2 - 1.0) / np.cos(np.radians(44.9))
+        half = np.where(it.group == veg.G_VINE, veg.VINE_ALONG_M / 2 - 1.0, veg.VINE_SEG_M / 2 - 0.3) * self.SEC
         for s in (-1, 1):
-            self.assertTrue(np.all(path.contains_points(np.column_stack([cx + s * k, cy]))), "both ends inside")
+            self.assertTrue(np.all(path.contains_points(np.column_stack([cx + s * half, cy]))), "both ends inside")
         again = veg.vineyard_items(feats, chm, clear, None)
         self.assertTrue(np.array_equal(again.lon, it.lon) and np.array_equal(again.yaw, it.yaw), "deterministic")
         self.assertEqual(len(veg.vineyard_items(feats, chm, np.ones_like(clear), None)), 0, "roads / buildings: none")
@@ -744,6 +994,213 @@ class VineyardTest(unittest.TestCase):
     def test_only_vineyards(self):
         frame, feats, ring, chm, clear = self._field([0, 100, 100, 0, 0], [0, 0, 50, 50, 0], cls="orchard")
         self.assertEqual(len(veg.vineyard_items(feats, chm, clear, None)), 0)
+
+    SEC = 1.0 / np.cos(np.radians(44.9))        # (Web Mercator m per ground m at the test fields)
+
+    def _rows(self, it):
+        """{row's y (Web Mercator m, rounded): sorted [(x0, x1, group)]} of rows running east-west: each item's
+        extent along its row (a group's three rows)."""
+        cx, cy = veg._to3857(it.lon, it.lat)
+        row = veg.VINE_ROW_M * self.SEC
+        lines = []
+        for x, y, g in zip(cx, cy, it.group):
+            half = (veg.VINE_ALONG_M if g == veg.G_VINE else veg.VINE_SEG_M) / 2 * self.SEC
+            for dy in ((-1, 0, 1) if g == veg.G_VINE else (0,)):
+                lines.append((float(y + dy * row), float(x - half), float(x + half), int(g)))
+        first = min(r[0] for r in lines)            # (a row's own y: the rest are whole rows from it)
+        out = {}
+        for y, a, b, g in lines:
+            out.setdefault(first + round((y - first) / row) * row, []).append((a, b, g))
+        return {k: sorted(v) for k, v in out.items()}
+
+    GAP = 0.6           # m: what a row may leave open (the samples' half step, a stretch's few decimetres)
+
+    def _closed(self, items, ry):
+        """No gap along a row's items (sorted by start) wider than GAP: each starts before the furthest end yet."""
+        reach = items[0][1]
+        for a, b, g in items[1:]:
+            self.assertLess(a - reach, self.GAP * self.SEC, f"row {ry}: open at {a:.1f}")
+            reach = max(reach, b)
+        return reach
+
+    def test_rows_run_up_to_slanted_edges(self):
+        # the parallelogram's 45-degree ends: every row runs closed from edge to edge (the groups alone left their
+        # 15.9 m steps: open triangles; the nearest count of World-to-BeamNG left a gap beside each group and a
+        # stretch under a segment empty: small triangles, the user's in-game check 2026-11-20)
+        frame, feats, ring, chm, clear = self._field([0, 200, 260, 60, 0], [0, 0, 60, 60, 0])
+        it = veg.vineyard_items(feats, chm, clear, None)
+        self.assertGreater(int(np.sum(it.group == veg.G_VINE_ROW)), 20, "single rows at the ends")
+        x, y = veg._to3857(ring[:, 0], ring[:, 1])
+        y0 = float(y.min())
+        rows = self._rows(it)
+        self.assertGreater(len(rows), 20)
+        checked = 0
+
+        def at(i, j, ry):                                     # (the edge from corner i to j at the row's y)
+            return float(x[i] + (x[j] - x[i]) * (ry - y[i]) / (y[j] - y[i]))
+        for ry, items in rows.items():
+            d = ry - y0
+            if d < 1.0 or d > float(y.max()) - y0 - 1.0:
+                continue
+            left, right = at(0, 3, ry), at(1, 2, ry)
+            self.assertLess(items[0][0] - left, self.GAP * self.SEC, f"row {ry}: up to the left edge")
+            self.assertLess(right - self._closed(items, ry), self.GAP * self.SEC, f"row {ry}: up to the right edge")
+            single = [(a, b) for a, b, g in items if g == veg.G_VINE_ROW]
+            self.assertTrue(all(a >= left - 0.4 * self.SEC and b <= right + 0.4 * self.SEC for a, b in single),
+                            f"row {ry}: no single row past the edge")
+            checked += 1
+        self.assertGreater(checked, 15)
+
+    def test_rows_run_up_to_a_road(self):
+        # a road 6 m wide across the field (the canopy grid's blocked pixels): no item on it, the rows reach it
+        # within one segment from both sides
+        frame, feats, ring, chm, clear = self._field([0, 200, 200, 0, 0], [0, 0, 60, 60, 0])
+        blocked = clear.copy()
+        x, y = veg._to3857(ring[:, 0], ring[:, 1])
+        road0, road1 = float(x.min()) + 97.0 * self.SEC, float(x.min()) + 103.0 * self.SEC
+        cols = chm.x0 + (np.arange(blocked.shape[1]) + 0.5) * chm.dx
+        blocked[:, (cols >= road0) & (cols <= road1)] = True
+        it = veg.vineyard_items(feats, chm, blocked, None)
+        rows = self._rows(it)
+        self.assertGreater(len(rows), 15)
+        near = (self.GAP * self.SEC + chm.dx)               # (the road's pixels: one more pixel either way)
+        for ry, items in rows.items():
+            west = [r for r in items if r[1] <= road0 + near]
+            east = [r for r in items if r[0] >= road1 - near]
+            self.assertFalse([1 for a, b, g in items if a < road0 - near and b > road1 + near], "none across")
+            self.assertTrue(west and east, f"row {ry}: on both sides")
+            self.assertLess(road0 - self._closed(west, ry), near, f"row {ry}: up to the road from the west")
+            self.assertLess(east[0][0] - road1, near, f"row {ry}: up to the road from the east")
+            self._closed(east, ry)
+
+    def test_row_fill_only_in_a_narrow_field(self):
+        # a strip too narrow for a group (5 m): single rows only, along it
+        frame, feats, ring, chm, clear = self._field([0, 120, 120, 0, 0], [0, 0, 5, 5, 0])
+        it = veg.vineyard_items(feats, chm, clear, None)
+        self.assertGreater(len(it), 15)
+        self.assertTrue(np.all(it.group == veg.G_VINE_ROW))
+
+    @staticmethod
+    def _slope(frame, grade, deg):
+        """heights(lat, lon): ground rising grade (rise over run) towards deg counter-clockwise from east."""
+        c, s = np.cos(np.radians(deg)), np.sin(np.radians(deg))
+
+        def heights(lat, lon):
+            e, n, _ = frame.geodetic_to_enu(np.asarray(lat, float), np.asarray(lon, float), np.zeros(np.size(lat)))
+            return grade * (c * np.asarray(e) + s * np.asarray(n))
+        return heights
+
+    @staticmethod
+    def _yaw_off(it, deg):
+        """The rows' largest angle from the axis deg (yaws are axes: 180 degrees apart are the same)."""
+        d = (np.asarray(it.yaw, float) - deg) % 180.0
+        return float(np.max(np.minimum(d, 180.0 - d)))
+
+    def test_rows_down_the_slope(self):
+        # World-to-BeamNG's rows: on a 10 % slope rising north the rows run north-south, across the field's long
+        # sides; flat, or without heights, along them as before
+        frame, feats, ring, chm, clear = self._field([0, 200, 260, 60, 0], [0, 0, 60, 60, 0])
+        down = veg.vineyard_items(feats, chm, clear, None, self._slope(frame, 0.10, 90.0))
+        self.assertGreater(len(down), 30)
+        self.assertLess(self._yaw_off(down, 90.0), 0.5, "rows along the fall line")
+        flat = veg.vineyard_items(feats, chm, clear, None, self._slope(frame, 0.0, 90.0))
+        self.assertLess(self._yaw_off(flat, 0.0), 0.5, "flat: along the long sides")
+        gentle = veg.vineyard_items(feats, chm, clear, None, self._slope(frame, 0.01, 90.0))
+        self.assertLess(self._yaw_off(gentle, 0.0), 0.5, "under VINE_FALL_MIN: along the long sides")
+        self.assertLess(self._yaw_off(veg.vineyard_items(feats, chm, clear, None, lambda la, lo: None), 0.0), 0.5,
+                        "the DEM cannot say: along the long sides")
+
+    def test_groups_end_to_end_on_a_slope(self):
+        # a 30 % slope along the rows: the groups lie pitched (15.9 m over the ground), so their centres are spaced by
+        # their run over the map, a little overlapping (VINE_JOIN_M); 15.9 m flat apart left a gap at every joint
+        frame, feats, ring, chm, clear = self._field([0, 30, 30, 0, 0], [0, 0, 200, 200, 0])
+        it = veg.vineyard_items(feats, chm, clear, None, self._slope(frame, 0.30, 90.0))
+        g = it.group == veg.G_VINE
+        self.assertGreater(int(g.sum()), 6)
+        self.assertLess(self._yaw_off(it, 90.0), 0.5, "rows down the slope")
+        cx, cy = veg._to3857(it.lon[g], it.lat[g])
+        steps = []
+        for x in np.unique(np.round(cx, 1)):                  # (a column of groups: one middle row)
+            ys = np.sort(cy[np.round(cx, 1) == x])
+            steps += np.diff(ys).tolist()
+        want = (veg.VINE_ALONG_M - veg.VINE_JOIN_M) / np.sqrt(1.0 + 0.30 ** 2) * self.SEC
+        self.assertTrue(steps)
+        np.testing.assert_allclose(steps, want, rtol=0.01)
+        flat = veg.vineyard_items(feats, chm, clear, None, self._slope(frame, 0.0, 90.0))
+        fy = np.sort(veg._to3857(flat.lon[flat.group == veg.G_VINE], flat.lat[flat.group == veg.G_VINE])[1])
+        self.assertAlmostEqual(float(np.min(np.diff(fy)[np.diff(fy) > 1.0])),
+                               (veg.VINE_ALONG_M - veg.VINE_JOIN_M) * self.SEC, delta=0.05)
+
+    def test_rows_keep_to_an_edge_near_the_fall_line(self):
+        # the slope's fall line 10 degrees off the long sides (within VINE_SNAP_DEG): the rows stay parallel to them;
+        # 40 degrees off: down the slope
+        frame, feats, ring, chm, clear = self._field([0, 200, 260, 60, 0], [0, 0, 60, 60, 0])
+        near = veg.vineyard_items(feats, chm, clear, None, self._slope(frame, 0.10, 10.0))
+        self.assertLess(self._yaw_off(near, 0.0), 0.5)
+        far = veg.vineyard_items(feats, chm, clear, None, self._slope(frame, 0.10, 40.0))
+        self.assertLess(self._yaw_off(far, 40.0), 1.0)
+
+    def test_fall_axis_over_a_crest(self):
+        # a ridge along x, falling north and south of it: one axis, north-south (the mean of the gradients is 0)
+        frame, feats, ring, chm, clear = self._field([0, 200, 200, 0, 0], [-60, -60, 60, 60, -60])
+        _, xy, holes, area = next(veg._field_rings(feats, "vineyard", veg.VINE_MIN_M2))
+
+        def ridge(lat, lon):
+            _, n, _ = frame.geodetic_to_enu(np.asarray(lat, float), np.asarray(lon, float), np.zeros(np.size(lat)))
+            return -0.1 * np.abs(np.asarray(n))
+        u, slope, _ge, _gn = veg._fall_axis(xy, holes, area, ridge, 1.0 / np.cos(np.radians(44.9)))
+        self.assertAlmostEqual(abs(float(u[1])), 1.0, places=3)
+        self.assertGreater(slope, 0.08)
+
+    def _tile(self, yaws, groups):
+        frame = geodesy.EnuFrame(44.9, -0.15)
+        e = np.array([10.0 + 30 * i for i in range(len(yaws))])
+        n = np.full(len(yaws), 20.0)
+        la, lo, _ = frame.enu_to_geodetic(e, n, np.zeros(len(e)))
+        k = len(yaws)
+        it = veg.Items(lo, la, np.full(k, 2.6, np.float32), np.full(k, 1.2, np.float32), np.ones(k, np.uint8),
+                       np.array(groups, np.uint8), np.zeros(k, np.float32), np.array(yaws, np.float32),
+                       np.ones(k, np.float32))
+        return frame, it, e, n
+
+    def test_vine_tilt_lies_on_the_slope(self):
+        # 10 % up north: a group along north-south pitches atan(0.1) (down when it faces south), none rolls; one
+        # along east-west rolls instead; a tree stays upright
+        frame, it, e, n = self._tile([90.0, 270.0, 0.0, 0.0], [veg.G_VINE, veg.G_VINE, veg.G_VINE, veg.G_DECIDUOUS])
+        tilt = veg._vine_tilt(frame, it, e, n, self._slope(frame, 0.10, 90.0))
+        want = np.degrees(np.arctan(0.1))
+        np.testing.assert_allclose(tilt[0], [want, -want, 0.0, 0.0], atol=0.05)
+        np.testing.assert_allclose(tilt[1], [0.0, 0.0, want, 0.0], atol=0.05)
+        self.assertIsNone(veg._vine_tilt(*self._tile([0.0], [veg.G_DECIDUOUS])[:4], lambda la, lo: np.zeros(np.shape(la))))
+        steep = veg._vine_tilt(frame, it, e, n, self._slope(frame, 3.0, 90.0))
+        self.assertEqual(float(steep[0][0]), veg.VINE_TILT_MAX_DEG, "a DEM spike: at most VINE_TILT_MAX_DEG")
+
+    def test_tile_rows_with_vines(self):
+        # a tile with vines: rows of TILT_STRIDE numbers, the native module's text the same as json.dumps of the rows,
+        # the flat file's stride 10; a tile without: 8 as before
+        import json
+        import os
+        import tempfile
+        frame, it, e, n = self._tile([90.0, 0.0], [veg.G_VINE, veg.G_DECIDUOUS])
+        z = np.array([5.0, 6.0])
+        tilt = veg._vine_tilt(frame, it, e, n, self._slope(frame, 0.10, 90.0))
+        rows = veg._tile_rows(it, e, n, z, tilt, False, 44.9, -0.15)
+        js = veg._tile_rows(it, e, n, z, tilt, True, 44.9, -0.15)
+        self.assertEqual([len(r) for r in rows], [veg.TILT_STRIDE] * 2)
+        self.assertEqual(rows[0][8:], [5.7, 0.0])
+        self.assertEqual(rows[1][8:], [0.0, 0.0])
+        self.assertEqual(str(js), json.dumps(rows, separators=(",", ":")))
+        self.assertEqual((js.stride, js.n), (veg.TILT_STRIDE, 2))
+        plain = veg._tile_rows(it, e, n, z, None, True, 44.9, -0.15)
+        self.assertEqual(plain.stride, veg.FLAT_STRIDE)
+        self.assertEqual(json.loads(plain), [r[:8] for r in rows])
+        with tempfile.TemporaryDirectory() as tmp:
+            for got, stride in ((js, veg.TILT_STRIDE), (rows, veg.TILT_STRIDE), (plain, veg.FLAT_STRIDE)):
+                path, _ = veg.write_tile(tmp, "/v", 1, 0, 0, got, flat=True)
+                with open(os.path.join(tmp, os.path.basename(path))) as f:
+                    doc = json.load(f)
+                self.assertEqual(doc["stride"], stride)
+                self.assertEqual(len(doc["flat"]), 2 * stride)
 
 
 class BaleTest(unittest.TestCase):

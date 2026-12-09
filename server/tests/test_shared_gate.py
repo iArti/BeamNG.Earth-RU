@@ -163,15 +163,34 @@ class SharedGateTest(unittest.TestCase):
         from unittest import mock
         nf.SHARED_DIR = self.tmp.name
         log = os.path.join(self.tmp.name, "gate.log")
+        # (a controlled clock, advanced only by the limiters' sleeps: on the real one a late return from the first
+        # get() shortened the measured time, though the shared limit had held. 4/s: exact binary fractions)
+        now = [1000.0]
+
+        def clock():
+            return now[0]
+
+        def sleep(seconds):
+            now[0] += seconds
+
+        starts = []
+
+        class Transport(_Transport):
+            def request(self, url, headers, timeout):
+                starts.append(clock())
+                return super().request(url, headers, timeout)
+
+        p = policy(4.0, burst=1.0)
+        nf._GATES[(self.tmp.name, HOST)] = nf.SharedGate(self.tmp.name, HOST, p, clock=clock, sleep=sleep)
         # (two fetchers, as two processes: each one's own bucket has room, the shared one makes them wait)
-        fs = [nf.Fetcher(transport=_Transport(0.0), policies={HOST: policy(5.0, burst=1.0)}) for _ in range(2)]
+        fs = [nf.Fetcher(transport=Transport(0.0), policies={HOST: p}, clock=clock, sleep=sleep) for _ in range(2)]
         with mock.patch.object(nf, "GATE_LOG", log):
             for f in fs * 2:
                 f.get(URL, kind="demand")
-        lines = open(log).read().splitlines()
-        self.assertGreaterEqual(len(lines), 3, "all but the first waited for the shared token")
-        self.assertTrue(all(float(ln.split()[-1]) > 0.1 for ln in lines))
-        self.assertGreaterEqual(sum(f.host(HOST).total["wait_ms"] for f in fs), 450, "counted as our own limits' wait")
+        self.assertEqual(starts, [1000.0, 1000.25, 1000.5, 1000.75], "the shared limit held")
+        lines = Path(log).read_text().splitlines()
+        self.assertEqual([ln.split()[-1] for ln in lines], ["0.250"] * 3, "each wait logged with its time")
+        self.assertEqual(sum(f.host(HOST).total["wait_ms"] for f in fs), 750, "counted as our own limits' wait")
 
     def test_only_shared_hosts_and_only_with_a_folder(self):
         nf.SHARED_DIR = self.tmp.name
