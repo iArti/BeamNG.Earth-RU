@@ -199,34 +199,40 @@ class _Cells:
         return self.md.cell(key, layers=("roads",), kind="demand").layers.get("roads")
 
     def table(self, key, snapshot=None):
+        return self.entry(key, snapshot)[1]
+
+    def entry(self, key, snapshot=None):
+        """(stamp, table) of one hit or build: the table's own stamp (None: a table not kept, read short or a
+        stand-in's), so a memo keyed by the stamp never pairs it with another read's table (square)."""
         import lanegraph
         import revisit
         with revisit.scope() as layer:
             feats = _road_layer(self.cell_fn, key, {} if snapshot is None else snapshot)
             if feats is None:
-                return None
-        stamp = (str(key), getattr(feats, "_road_revision", 0))
+                return None, None
+        # (the layer's identity too: two clean decodes of one cell under two join generations share a revision)
+        stamp = (str(key), getattr(feats, "_road_revision", 0), getattr(feats, "__dict__", {}).get("_bnge_cell"))
         with self.lock:
             got = self.rows.get(str(key))
             if layer.complete and got is not None and got[0] == stamp:
                 t0 = self.short.get(str(key))
                 if t0 is None:
-                    return got[1]
+                    return got
                 if time.monotonic() - t0 < SHORT_TTL_S:
                     # (a table built while a read failed: the same table for SHORT_TTL_S, each use faulted so what is
                     # built on it is never kept; then read again)
                     revisit.fault(here=True)
-                    return got[1]
+                    return got
         tab = None
         with revisit.scope() as b:
             if len(feats):
                 rows, _idx = lanegraph._cell_lane_segments(key, lambda _: feats, self.memo)
                 tab = _table(str(key), feats, rows)
         if not layer.complete or (b.inputs_complete and not b.complete):
-            return tab  # A stand-in layer can have the same revision as the real one.
+            return None, tab    # A stand-in layer can have the same revision as the real one.
         with self.lock:
             if not b.complete and str(key) not in self.short and self.rows.get(str(key), (None,))[0] == stamp:
-                return tab
+                return None, tab
             self.rows[str(key)] = (stamp, tab)
             if b.complete:
                 self.short.pop(str(key), None)
@@ -235,7 +241,7 @@ class _Cells:
             while len(self.rows) > 512:
                 self.short.pop(next(iter(self.rows)), None)
                 self.rows.pop(next(iter(self.rows)))
-        return tab
+        return stamp, tab
 
 
 _XSEP = "\x1f"
@@ -824,10 +830,12 @@ def square(fid, frame, sq, cell_fn, ground_ll=None):
     win = fast._ef.roadsys_square_window(sq)
     cells = sorted(_cells_of_boxes(frame, [win]), key=str)
     with revisit.scope() as b:
-        tables = [cc.table(k) for k in cells]
+        # (each table with its own stamp, of the same hit or build: never another job's later entry for the cell)
+        pairs = [cc.entry(k) for k in cells]
     if not b.complete:
         revisit.fault(here=True)        # (the caller's scope too: what is made from this square is not kept)
-    stamps = tuple(cc.rows.get(str(k), (None,))[0] for k in cells)
+    stamps = tuple(p[0] for p in pairs)
+    tables = [p[1] for p in pairs]
     gfn = ground_ll or GROUND
     mk = (fid, sq, stamps, getattr(gfn, "tag", getattr(gfn, "__name__", "")), GROUND_STATE)
     with _memo_lock:
@@ -2072,20 +2080,53 @@ def _ceil_rails(feats):
 
 def _rails_in(feats, frame):
     """[(n, 2)] a cell's railways at ground level (_ceil_rails) in frame, memoised on the cell's features per frame
-    (each ceiling's box reads its 3 x 3 cells again)."""
-    memo = feats.__dict__.setdefault("_roadsys_rails_xy", {})
+    (each ceiling's box reads its 3 x 3 cells again; roads._layer_memo_keyed: rails read short kept on the short side)."""
+    import roads
     fk = _frame_key(frame)
-    got = memo.get(fk)
-    if got is None:
+    st = feats.__dict__
+    memo = st.get("_roadsys_rails_xy")
+    fa = st.get("_faulty")
+    miss = (memo is None or fk not in memo) and not (fa and ("_roadsys_rails_xy", fk) in fa)
+    if miss:
+        # (a true miss only: the clean entries and the short ones of this name each capped at 8; a dropped entry is
+        # made again, with its fault again)
+        if memo is not None and len(memo) > 8:
+            memo.clear()
+        if fa:
+            old = [k for k in list(fa) if type(k) is tuple and k[0] == "_roadsys_rails_xy"]
+            if len(old) > 8:
+                for k in old:
+                    fa.pop(k, None)
+
+    ran = []
+
+    def make():
+        ran.append(1)
         got = []
         for ll in _ceil_rails(feats):
             e, nn, _u = frame.geodetic_to_enu(ll[:, 1], ll[:, 0], np.zeros(len(ll)))
             xy = np.ascontiguousarray(np.column_stack((np.asarray(e, np.float64), np.asarray(nn, np.float64))))
             if len(xy) >= 2:
                 got.append(xy)
-        if len(memo) > 8:
-            memo.clear()
-        memo[fk] = got
+        return got
+    got = roads._layer_memo_keyed(feats, "_roadsys_rails_xy", fk, make)
+    # (the cap holds after the insert too: concurrent misses each passed the trim above before any inserted; all but
+    # the frame just made go, a dropped one is made again, with its fault again; also a call that saw a hit and made
+    # the entry anyway, another thread's trim having dropped it in between: tq491)
+    if not (miss or ran):
+        return got
+    memo = st.get("_roadsys_rails_xy")
+    if memo is not None and len(memo) > 8:
+        for k in list(memo):
+            if k != fk:
+                memo.pop(k, None)
+    fa = st.get("_faulty")
+    if fa:
+        old = [k for k in list(fa) if type(k) is tuple and k[0] == "_roadsys_rails_xy"]
+        if len(old) > 8:
+            for k in old:
+                if k[1] != fk:
+                    fa.pop(k, None)
     return got
 
 

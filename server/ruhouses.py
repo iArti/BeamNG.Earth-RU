@@ -127,10 +127,16 @@ def signature():
         return None
 
 
-def _in_russia(frame, box):
+def _in_russia(frame, box, country=None):
+    if country is not None:
+        return str(country).upper() == "RU"
     x0, y0, x1, y1 = box
     clat, clon, _ = frame.enu_to_geodetic((x0 + x1) * 0.5, (y0 + y1) * 0.5, 0.0)
-    cc = countrybounds.bundled().at(float(clat), float(clon))
+    la, lo = float(clat), float(clon)
+    # Fast bbox reject before touching country_bands.bin (Kaliningrad 19.6E .. Chukotka 169W).
+    if not (41.0 <= la <= 82.5 and (lo >= 19.5 or lo <= -168.5)):
+        return False
+    cc = countrybounds.bundled().at(la, lo)
     if cc is not None:
         return cc == "RU"
     # Fallback when country_bands.bin is absent (e.g. offline unit tests):
@@ -145,11 +151,11 @@ def _in_russia(frame, box):
                 or float(np.max(lon)) < west or float(np.min(lon)) > east)
 
 
-def cache_key(frame, box):
+def cache_key(frame, box, country=None):
     """An asset/catalogue key only for tiles in Russia; no effect elsewhere."""
     if not ON:
         return ()
-    if not _in_russia(frame, box):
+    if not _in_russia(frame, box, country=country):
         return ()
     sig = signature()
     return (("ruhouses", sig),) if sig is not None else ()

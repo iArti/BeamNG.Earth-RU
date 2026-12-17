@@ -352,6 +352,44 @@ settings.uiDevPreset('lod')
 T.check(devCalls[2] == 'preset lod', 'uiDevPreset forwards')
 settings.uiSet('devOutlineKm', 5)
 T.check(devCalls[3] == 'outlineKm:5', 'dev radius applied to the dev module')
+do
+  local before = writes
+  local applyGlow, liveGlow = settings.APPLY.streetLampGlow
+  settings.APPLY.streetLampGlow = function(v) liveGlow = v end
+  settings.uiSet('streetLampGlow', 45)
+  settings.onUpdate(0.20)
+  settings.uiSet('streetLampGlow', 0)
+  settings.uiSet('streetLampBrightness', 30)
+  settings.uiSet('streetLampBeam', 120)
+  settings.onUpdate(0.20)
+  T.check(liveGlow == 0 and writes == before, 'lamp slider drag applies live and postpones the write')
+  settings.onUpdate(0.10)
+  local file = files[settings.FILE]
+  T.check(writes == before + 1 and file.streetLampGlow == 0 and file.streetLampBrightness == 30
+    and file.streetLampBeam == 120, 'one write keeps the final values of all three sliders')
+  settings.APPLY.streetLampGlow = applyGlow
+
+  settings.uiSet('streetLampGlow', 10)
+  settings.set('streetLampBrightness', 40)
+  settings.onUpdate(1)
+  T.check(writes == before + 2 and files[settings.FILE].streetLampGlow == 10, 'an immediate save covers the pending drag')
+  settings.uiSet('streetLampGlow', 15)
+  settings.onExit()
+  settings.onExtensionUnloaded()
+  T.check(writes == before + 3 and files[settings.FILE].streetLampGlow == 15, 'exit and unload flush the last drag once')
+
+  local write = jsonWriteFile
+  jsonWriteFile = function() return false end
+  settings.uiSet('streetLampGlow', 20)
+  settings.onUpdate(1)
+  T.check(settings.uiState().status.lampSaveError and files[settings.FILE].streetLampGlow == 15,
+    'the page reports a failed slider save')
+  jsonWriteFile = write
+  settings.uiSet('streetLampGlow', 25)
+  settings.onUpdate(1)
+  T.check(not settings.uiState().status.lampSaveError and files[settings.FILE].streetLampGlow == 25,
+    'the next successful save clears the error')
+end
 local res = settings.uiReset()
 T.check(res.rebaseDistance == rebase.DEFAULT_DISTANCE and files[settings.FILE].rebaseDistance == rebase.DEFAULT_DISTANCE,
   'uiReset: defaults saved')
@@ -540,6 +578,24 @@ do
   local on = {}
   for _, k in ipairs(st.ORDER) do on[k] = true end
   T.check(on.models3dmr, 'models3dmr on the settings page')
+end
+
+-- "Borrow game cores when behind" (GitHub #1643): on the page, on by default (= as before), a restart setting (server
+-- cpupin.player_settings reads it when it starts); a value outside the grammar keeps the default
+do
+  local st = require('beamngEarth/settings')
+  local s = st.SCHEMA.serverBorrowCores
+  T.check(s and s.kind == 'bool' and s.default == true, 'serverBorrowCores: on by default')
+  T.check(st.defaults().serverBorrowCores == true, 'serverBorrowCores: in the defaults')
+  local on, restart = {}, {}
+  for _, k in ipairs(st.ORDER) do on[k] = true end
+  for _, k in ipairs(st.RESTART_KEYS) do restart[k] = true end
+  T.check(on.serverBorrowCores and not st.HIDDEN.serverBorrowCores, 'serverBorrowCores on the settings page')
+  T.check(restart.serverBorrowCores, 'serverBorrowCores needs a server restart')
+  T.check(st.validate('serverBorrowCores', false) == false and st.validate('serverBorrowCores', 'false') == false
+    and st.validate('serverBorrowCores', 0) == false, 'serverBorrowCores: off by the grammar')
+  T.check(st.validate('serverBorrowCores', 'no') == nil and st.validate('serverBorrowCores', '0') == nil
+    and st.validate('serverBorrowCores', 2) == nil, 'serverBorrowCores: other values refused (the default kept)')
 end
 
 -- the map holds off the car's controls (the user, 2026-10-21: the controller drove the car behind the map): the stock
