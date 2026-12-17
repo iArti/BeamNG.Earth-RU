@@ -129,5 +129,42 @@ class PhotoIntegrationTest(unittest.TestCase):
             self.assertEqual(path.read_bytes(), imagery.encode_dds(expected, True))
 
 
+class LandVectorPaintTest(unittest.TestCase):
+    def test_land_kind_classification(self):
+        self.assertEqual(builtground._land_kind("park", "", None), "lawn")
+        self.assertEqual(builtground._land_kind("grass", "", None), "lawn")
+        self.assertEqual(builtground._land_kind("playground", "", None), "playground")
+        self.assertEqual(builtground._land_kind("pitch", "", '{"sport":"soccer"}'), "pitch")
+        self.assertEqual(builtground._land_kind("pitch", "", '{"sport":"basketball"}'), "court")
+        self.assertEqual(builtground._land_kind("beach", "", None), "sand")
+        self.assertEqual(builtground._land_kind("garages", "", None), "industrial")
+        self.assertEqual(builtground._land_kind("wood", "forest", None), "forest")
+        self.assertIsNone(builtground._land_kind("residential", "", None))
+
+    def test_photo_land_paints_park_and_playground_and_protects_courtyard(self):
+        import geodesy
+        frame = geodesy.EnuFrame(60.0, 30.0)
+        e = np.array([-16.0, 16.0, 16.0, -16.0])
+        n = np.array([-16.0, -16.0, 16.0, 16.0])
+        lat, lon, _ = frame.enu_to_geodetic(e, n, np.zeros(4))
+        park = Feats(**vars(feats_of([np.c_[lon, lat]], classes=["park"])))
+        rgb = np.full((64, 64, 3), (120, 115, 110), np.uint8)
+        with mock.patch.object(builtground, "ON", True):
+            out, keep = builtground.photo_land(rgb, frame, -32.0, -32.0, 64.0, [park])
+            self.assertIsNotNone(keep)
+            self.assertTrue(keep[32, 32])
+            self.assertFalse(keep[2, 2])
+            # Inside the park should become noticeably greener than outside.
+            inside_g = float(out[32, 32, 1]) - float(out[32, 32, 0])
+            outside_g = float(out[2, 2, 1]) - float(out[2, 2, 0])
+            self.assertGreater(inside_g, outside_g + 5.0)
+
+    def test_world_grain_is_seamless_across_tiles(self):
+        # Two adjacent 64 m tiles at 64 px (1 m/px): right half of tile 1 overlaps shifted tile 2 seamlessly.
+        a = builtground._world_grain_strip(0.0, 0.0, 64.0, 64, 64, 0, 64, 4.0)
+        b = builtground._world_grain_strip(32.0, 0.0, 64.0, 64, 64, 0, 64, 4.0)
+        np.testing.assert_allclose(a[:, 32:], b[:, :32], atol=1e-6)
+
+
 if __name__ == "__main__":
     unittest.main()

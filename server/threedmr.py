@@ -2023,7 +2023,7 @@ def _gltf_double_sided(gltf, mat_idx):
     return bool(mats[mat_idx].get("doubleSided", False))
 
 
-def gltf_mesh(glb, model_id=None):
+def gltf_mesh(glb, model_id=None, *, trust_sidedness=False):
     """Decode a .glb into one combined mesh: (positions (n,3) float64, uvs (n,2) float64, tris (m,3) int64,
     normals (n,3) float64 or None, textures, tri_materials (m,) int64). Y-up (glTF) is converted to Z-up
     (BeamNG) and v is flipped to the Collada convention (v_dae = 1 - v_gltf). textures is a list of (bytes,
@@ -2033,6 +2033,8 @@ def gltf_mesh(glb, model_id=None):
     is drawn from both sides - slot_sidedness), one per distinct material used by a
     primitive; tri_materials indexes each triangle into it (write_model's tri_materials). model_id: only used in log
     messages (the caller's, for a model whose primitives/extensions this decoder can't all read).
+
+    Set trust_sidedness for authored assets with verified winding to honor glTF doubleSided directly.
 
     A primitive using a geometry-compression extension this decoder does not implement (observed: Draco) is
     skipped with a warning rather than raising; if every primitive in the model is unsupported this way,
@@ -2166,10 +2168,10 @@ def gltf_mesh(glb, model_id=None):
             tris = tris[~wedge]
             tri_materials = tri_materials[~wedge]
 
-    double_sided = slot_sidedness(positions, tris, tri_materials, slot_ds)
+    double_sided = slot_ds if trust_sidedness else slot_sidedness(positions, tris, tri_materials, slot_ds)
     n_culled = sum(1 for ds in double_sided if not ds)
     if n_culled:
-        log.info("3dmr model %s: %d of %d material(s) one-sided (modelled back faces)", model_id,
+        log.info("3dmr model %s: %d of %d material(s) one-sided", model_id,
                  n_culled, len(double_sided))
     positions, uvs, normals, tris, tri_materials = _dedup_tris(
         positions, uvs, normals, tris, tri_materials, model_id=model_id, double_sided=double_sided

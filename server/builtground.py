@@ -71,15 +71,195 @@ def allowed(frame, x0, y0, size, imagery=None):
 
 
 class BuildingPaint:
-    """Building ground before the native paint layers, for RGB photos and completed FarPhoto canvases alike."""
+    """OSM vector ground (parks, lawns, yards, playgrounds, building aprons) before the native road layers."""
 
-    def __init__(self, layers, frame, x0, y0, size, buildings):
+    def __init__(self, layers, frame, x0, y0, size, buildings, lots=(), land=()):
         self.layers = layers
         self.area = (frame, x0, y0, size)
         self.buildings = buildings
+        self.lots = lots
+        self.land = land
 
     def paint(self, rgb):
-        return self.layers.paint(photo_built(rgb, *self.area, self.buildings))
+        return self.layers.paint(photo_built(rgb, *self.area, self.buildings, self.lots, self.land))
+
+
+# OSM land_use / land polygon categories painted over coarse Sentinel-2 (10 m) imagery in back-to-front order:
+# (target RGB, blend weight, micro-grain amplitude in 8-bit units, soft edge m).
+LAND_STYLES = (
+    ("forest",     (66.0, 80.0, 54.0),   0.42, 6.0, 0.8),
+    ("industrial", (116.0, 114.0, 108.0), 0.48, 7.0, 0.6),
+    ("lawn",       (86.0, 106.0, 64.0),  0.54, 6.0, 0.5),
+    ("sand",       (176.0, 164.0, 136.0), 0.58, 6.0, 0.6),
+    ("pitch",      (78.0, 112.0, 60.0),  0.62, 5.0, 0.35),
+    ("court",      (138.0, 92.0, 78.0),  0.62, 4.0, 0.35),
+    ("playground", (142.0, 122.0, 98.0), 0.62, 5.0, 0.35),
+)
+_FOREST_CLASSES = frozenset({"forest", "wood"})
+_INDUSTRIAL_CLASSES = frozenset({"garages", "industrial", "construction", "brownfield", "railway", "landfill", "quarry"})
+_LAWN_CLASSES = frozenset({
+    "grass", "park", "garden", "meadow", "village_green", "recreation_ground",
+    "cemetery", "greenfield", "flowerbed", "allotments", "grassland", "heath",
+})
+_SAND_CLASSES = frozenset({"beach", "sand", "dune"})
+_PITCH_CLASSES = frozenset({"pitch", "track", "sports_centre", "stadium"})
+_COURT_TOKENS = ("basketball", "tennis", "volleyball", "tartan", "rubber", "asphalt", "acrylic", "clay")
+_UNPAVED_KEEP = frozenset({"forest", "lawn", "sand", "pitch", "court", "playground"})
+
+
+def _land_kind(cls_val, sub_val, tags_val):
+    """Map an Overture land_use / land feature's class/subtype/tags to a LAND_STYLES key, or None."""
+    c = str(cls_val or "").strip().lower()
+    s = str(sub_val or "").strip().lower()
+    if c == "playground":
+        return "playground"
+    if c in _PITCH_CLASSES:
+        t = str(tags_val or "").lower()
+        if t and any(tok in t for tok in _COURT_TOKENS):
+            return "court"
+        return "pitch"
+    if c in _SAND_CLASSES:
+        return "sand"
+    if c in _LAWN_CLASSES or s in ("park", "horticulture"):
+        return "lawn"
+    if c in _INDUSTRIAL_CLASSES or s == "industrial":
+        return "industrial"
+    if c in _FOREST_CLASSES or s == "forest":
+        return "forest"
+    return None
+
+
+def land_pads(feats_list):
+    """Group polygon outer rings from Overture land_use / land layers by LAND_STYLES category."""
+    groups = {}
+    for feats in feats_list or ():
+        if feats is None or len(feats) == 0:
+            continue
+        kind = np.asarray(feats.kind)
+        cls_col = feats.attrs.get("class")
+        sub_col = feats.attrs.get("subtype")
+        tags_col = feats.attrs.get("tags")
+        if cls_col is None and sub_col is None:
+            continue
+        for i in np.flatnonzero(kind == 3).tolist():
+            cat = _land_kind(
+                cls_col[i] if cls_col is not None else None,
+                sub_col[i] if sub_col is not None else None,
+                tags_col[i] if tags_col is not None else None,
+            )
+            if cat is None:
+                continue
+            bucket = groups.setdefault(cat, [])
+            for part in feats.parts(i):
+                if not part or len(part[0]) < 3:
+                    continue
+                ring = np.asarray(part[0], np.float64)
+                bucket.append((ring[:, 1], ring[:, 0]))
+    return groups
+
+
+def _hash_noise_2d(gx, gy):
+    """Deterministic zero-mean value noise in [-1, 1] for integer 2D grid coordinates (seamless across tiles)."""
+    h = (gx.astype(np.uint32) * np.uint32(374761393)) ^ (gy.astype(np.uint32) * np.uint32(668265263))
+    h = (h ^ (h >> np.uint32(13))) * np.uint32(1274126177)
+    h = h ^ (h >> np.uint32(16))
+    return (h & np.uint32(0xFFFF)).astype(np.float32) * np.float32(2.0 / 65535.0) - np.float32(1.0)
+
+
+def _world_grain_strip(x0, y0, size, h, w, y_start, y_end, cell_m):
+    """Seamless bilinear value noise in [-1, 1] for rows [y_start:y_end] at world spacing cell_m."""
+    px_m = size / float(w)
+    wx = (x0 + (np.arange(w, dtype=np.float64) + 0.5) * px_m) / cell_m
+    wy = (y0 + size - (np.arange(y_start, y_end, dtype=np.float64) + 0.5) * px_m) / cell_m
+    gx0 = np.floor(wx).astype(np.int64)
+    gy0 = np.floor(wy).astype(np.int64)
+    fx = (wx - gx0).astype(np.float32)[None, :]
+    fy = (wy - gy0).astype(np.float32)[:, None]
+    n00 = _hash_noise_2d(gx0[None, :], gy0[:, None])
+    n10 = _hash_noise_2d(gx0[None, :] + 1, gy0[:, None])
+    n01 = _hash_noise_2d(gx0[None, :], gy0[:, None] + 1)
+    n11 = _hash_noise_2d(gx0[None, :] + 1, gy0[:, None] + 1)
+    return (n00 * (1.0 - fx) + n10 * fx) * (1.0 - fy) + (n01 * (1.0 - fx) + n11 * fx) * fy
+
+
+LAND_MAX_PX = 1024              # rasterise OSM land polygons at <= 1024 px (~1 m/px, 10x sharper than Sentinel-2, 16x faster at 4K)
+
+
+def photo_land(rgb, frame, x0, y0, size, land_feats):
+    """Paint crisp OSM land_use/land polygons (parks, lawns, playgrounds, pitches, beaches, industrial yards) with
+    seamless micro-grain over coarse Sentinel-2 imagery. Returns (rgb_u8, unpaved_keep_mask_bool_or_None)."""
+    if not ON or rgb is None or not land_feats:
+        return rgb, None
+    groups = land_pads(land_feats)
+    if not groups:
+        return rgb, None
+    import surface
+    h, w = rgb.shape[:2]
+    # Rasterise and composite all 7 OSM land categories on a compact grid (<= 1024 px, ~1 m/px) to avoid 16x work
+    # on 4096x4096 ground photos, then apply crisp micro-grain once per 256-row strip at full resolution.
+    scale = max(1, (max(h, w) + LAND_MAX_PX - 1) // LAND_MAX_PX)
+    lh, lw = max(1, h // scale), max(1, w // scale)
+    lpx_m = size / float(lw)
+    comp_rgb = np.zeros((lh, lw, 3), np.float32)
+    comp_a = np.zeros((lh, lw), np.float32)
+    comp_g = np.zeros((lh, lw), np.float32)
+    keep_small = None
+    any_cat = False
+    for cat, target_rgb, weight, grain_amp, edge_m in LAND_STYLES:
+        pads = groups.get(cat)
+        if not pads:
+            continue
+        cov = surface._pads_px(frame, x0, y0, size, lw, lh, pads)
+        if cov is None:
+            continue
+        any_cat = True
+        if cat in _UNPAVED_KEEP:
+            m_keep = cov >= 0.5
+            keep_small = m_keep if keep_small is None else (keep_small | m_keep)
+        if edge_m > 0.0 and edge_m / lpx_m >= 1.0:
+            cov = soften(cov, edge_m / lpx_m)
+        w_eff = cov * np.float32(weight)
+        # Porter-Duff "over" compositing of target colour & grain amplitude in back-to-front order.
+        cov_m = np.clip(cov, 0.0, 1.0)
+        inv = 1.0 - cov_m
+        comp_rgb = comp_rgb * inv[..., None] + np.array(target_rgb, np.float32) * cov_m[..., None]
+        comp_a = comp_a * inv + w_eff
+        comp_g = comp_g * inv + np.float32(grain_amp) * cov_m
+    if not any_cat:
+        return rgb, None
+    # Compute seamless world micro-grain once on the compact grid (16x fewer ops at 4K, still 2 px per 2 m cell).
+    grain_small = (_world_grain_strip(x0, y0, size, lh, lw, 0, lh, 2.0) * np.float32(0.6)
+                   + _world_grain_strip(x0, y0, size, lh, lw, 0, lh, 6.0) * np.float32(0.4)) * comp_g
+    res = np.asarray(rgb, np.uint8).copy()
+    if scale > 1:
+        ry = np.minimum(np.arange(h) // scale, lh - 1)
+        rx = np.minimum(np.arange(w) // scale, lw - 1)
+        keep_unpaved = keep_small[ry[:, None], rx[None, :]] if keep_small is not None else None
+    else:
+        ry = rx = None
+        keep_unpaved = keep_small
+    for ys in range(0, h, 256):
+        ye = min(h, ys + 256)
+        if scale > 1:
+            rys = ry[ys:ye]
+            alpha = comp_a[rys][:, rx]
+            if not (alpha > 1e-3).any():
+                continue
+            tgt = comp_rgb[rys][:, rx]
+            grn = grain_small[rys][:, rx]
+        else:
+            alpha = comp_a[ys:ye]
+            if not (alpha > 1e-3).any():
+                continue
+            tgt = comp_rgb[ys:ye]
+            grn = grain_small[ys:ye]
+        src = res[ys:ye].astype(np.float32)
+        luma = src[..., 0] * 0.299 + src[..., 1] * 0.587 + src[..., 2] * 0.114
+        mod = np.clip(luma * (1.0 / 115.0), 0.72, 1.28)[..., None]
+        painted = tgt * mod + grn[..., None]
+        a3 = alpha[..., None]
+        res[ys:ye] = np.clip(src * (1.0 - a3) + painted * a3, 0.0, 255.0).astype(np.uint8)
+    return res, keep_unpaved
 
 
 def building_pads(feats_list):
@@ -244,20 +424,22 @@ def masks(foot, px_m, green=None):
     return np.clip(paved, 0.0, 1.0), shadow.astype(np.float32)
 
 
-def photo_built(rgb, frame, x0, y0, size, feats_list):
-    """The photo rgb (H x W x 3, row 0 north, over [x0, x0 + size]² of frame) with the ground round the buildings of
-    feats_list painted from their footprints (see the module's text). Pure (a new array, or rgb itself)."""
-    if not ON or rgb is None or not feats_list:
+def photo_built(rgb, frame, x0, y0, size, feats_list, lots_list=(), land_list=()):
+    """The photo rgb (H x W x 3, row 0 north, over [x0, x0 + size]² of frame) with OSM land_use/land polygons and
+    the ground round the buildings of feats_list painted from their footprints (see the module's text). Pure."""
+    if not ON or rgb is None or (not feats_list and not lots_list and not land_list):
         return rgb
     import surface
     import fast
     h, w = rgb.shape[:2]
-    pads = building_pads(feats_list)
+    land_feats = [f for f in (*lots_list, *land_list) if f is not None]
+    rgb_u8, keep_unpaved = photo_land(rgb, frame, x0, y0, size, land_feats) if land_feats else (np.asarray(rgb, np.uint8), None)
+    pads = building_pads(feats_list) if feats_list else []
     cov = surface._pads_px(frame, x0, y0, size, w, h, pads) if pads else None
     if cov is None:
-        return rgb
+        return rgb_u8
     px_m = size / float(w)
-    rgb_u8 = np.asarray(rgb, np.uint8)
+    rgb_u8 = np.asarray(rgb_u8, np.uint8)
     # Single int16 plane instead of 3-channel int16 copy (saves 2/3 peak memory on 4K tiles).
     g16 = rgb_u8[..., 1].astype(np.int16)
     g16 *= 2
@@ -265,6 +447,8 @@ def photo_built(rgb, frame, x0, y0, size, feats_list):
     g16 -= rgb_u8[..., 2]
     green = _soften_u8(g16 >= GREEN, 1.0 / px_m) > 127
     del g16
+    if keep_unpaved is not None:
+        green |= keep_unpaved                               # OSM lawns/parks/playgrounds inside courtyards stay unpaved
     foot = cov >= 0.5
     paved, shadow = masks(foot, px_m, green)
     # the roofs out of the tone's samples (a pink or red roof smeared round its walls tinted the pavement it was

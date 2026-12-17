@@ -840,6 +840,14 @@ def _square_buildings(frame, x0, y0, size, surface):
     return surface.buildings(la, lo)
 
 
+def _square_land(frame, x0, y0, size, surface):
+    """The natural land Features around a photo square (Surface.natural_land; never waits). BeamNG.Earth-RU."""
+    if surface is None or not builtground.ON or not hasattr(surface, "natural_land"):
+        return []
+    la, lo = _square_pts(frame, x0, y0, size)
+    return surface.natural_land(la, lo)
+
+
 def _square_lots(frame, x0, y0, size, surface):
     """The infrastructure and land-use Features around a photo square (Surface.lots; never waits)."""
     if surface is None or not hasattr(surface, "lots"):
@@ -995,8 +1003,9 @@ def square_paint_layers(frame, x0, y0, size, w, h, surface, widths=None, simple=
                                pads or (), simple=simple, pavement=pavement)
     if not simple and builtground.allowed(frame, x0, y0, size, imagery=imagery):
         buildings = _square_buildings(frame, x0, y0, size, surface)
-        if buildings:
-            return builtground.BuildingPaint(layers, frame, x0, y0, size, buildings)
+        land = _square_land(frame, x0, y0, size, surface)
+        if buildings or lots or land:
+            return builtground.BuildingPaint(layers, frame, x0, y0, size, buildings, lots, land)
     return layers
 
 

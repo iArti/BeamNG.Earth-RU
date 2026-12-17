@@ -6646,7 +6646,7 @@ def road_tile_items(
                     }
                 )
     import ruhouses
-    custom.extend(ruhouses.custom_entries(frame, box, [c.layers.get("buildings") for c in cds]))
+    custom.extend(ruhouses.custom_entries(frame, box, [c.layers.get("buildings") for c in cds], md=md))
     return items, custom
 
 

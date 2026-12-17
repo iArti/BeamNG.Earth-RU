@@ -20,10 +20,11 @@ import numpy as np
 import dmath
 import dnp
 
-VERSION = "ru-sidewalks-v2"         # the road specs' & Russian road-tile cache key carries it
+VERSION = "ru-sidewalks-v3"         # the road specs' & Russian road-tile cache key carries it
 STREETS = {"residential", "tertiary", "secondary", "primary", "unclassified", "living_street", "trunk"}
 WALK_CLASSES = frozenset({"footway", "path", "cycleway"})
 WALK_DEFAULT_W = {"footway": 1.5, "path": 1.5, "cycleway": 1.8}
+SIDEWALK_DEFAULT_W = 2.5            # default width (m) for footway=sidewalk along streets when OSM has no width tag
 WALK_HEIGHT_M = 0.035               # raised 3.5 cm (same as europewalks.mapped_walk)
 WALK_SETBACK_M = 0.2
 STEP_M = 10.0
@@ -239,14 +240,21 @@ def mapped_walk(feats, i):
     # Skip crosswalks so raised 3D walk strips do not poke into junctions / carriageways.
     subclasses = feats.attrs.get("subclass")
     footways = feats.attrs.get("osm_footway")
+    sub_rule = roads._rule_value(feats.rules.get("subclass"), i)
     if ((subclasses is not None and str(subclasses[i]) == "crossing")
             or (footways is not None and str(footways[i]) == "crossing")
-            or roads._rule_value(feats.rules.get("subclass"), i) == "crossing"):
+            or sub_rule == "crossing"):
         return None
+    is_sidewalk = (cls == "footway" and (
+        (subclasses is not None and str(subclasses[i]) == "sidewalk")
+        or (footways is not None and str(footways[i]) == "sidewalk")
+        or sub_rule == "sidewalk"
+    ))
+    default_w = SIDEWALK_DEFAULT_W if is_sidewalk else WALK_DEFAULT_W[cls]
     width = roads._osm(feats, "width", i, 0.55, 12.0)
     if width is None:
         width = roads._rule_value(feats.rules.get("width"), i)
-    width = float(width) if width is not None and 0.55 <= float(width) <= 12.0 else WALK_DEFAULT_W[cls]
+    width = float(width) if width is not None and 0.55 <= float(width) <= 12.0 else default_w
     raw = str(roads._surface_value(feats, i) or "").strip().lower()
     # Cycleways and sidewalks share the exact same surface palette (visually identical unless OSM tags differ).
     surface = europewalks.MAPPED_SURFACE.get(raw, europewalks.MAPPED_SURFACE.get(roads.surface_token(raw), "light_asphalt"))

@@ -115,7 +115,9 @@ class MappedWalksTest(unittest.TestCase):
         by_id = {fid: style for fid, _, style in got}
         self.assertEqual(set(by_id), {"sw1", "park1", "trail1", "bike1"})
         self.assertEqual(by_id["sw1"].surface, "pavers")
+        self.assertEqual(by_id["sw1"].width, 2.5)
         self.assertEqual(by_id["park1"].surface, "light_asphalt")
+        self.assertEqual(by_id["park1"].width, 1.5)
         self.assertEqual(by_id["trail1"].surface, "gravel")
         self.assertEqual(by_id["bike1"].surface, by_id["park1"].surface)
 
