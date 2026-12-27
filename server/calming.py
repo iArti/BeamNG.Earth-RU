@@ -30,7 +30,9 @@ Off: nothing reads the shards and every plan is as before.
 """
 import logging
 import math
+import os
 import re
+import threading
 
 import numpy as np
 
@@ -63,6 +65,92 @@ FORDS = ("yes", "boat")
 TALL = {"NL": 4.0 / 3.0, "BE": 4.0 / 3.0}
 TALL_KINDS = ("hump", "table", "yes")     # (a bump stays: taller, it would lift a wheel at the 15 mph it is for)
 H_MIN, H_MAX = 0.02, 0.15
+
+# BeamNG.Earth-RU: physical speed bumps (traffic_calming) + 6 m concrete plate joints
+# (surface=concrete:plates, PAG-14/PDN slabs) enabled by default in Russia (RU) only.
+RU_CALMING = os.environ.get("BNE_RU_CALMING", "1").lower() not in {"0", "off", "false"}
+PLATE_SURFACES = frozenset({"concrete:plates", "concrete:lanes"})
+PLATE_STEP_M = 6.0          # m: standard Russian PAG-14 / PDN road slab length
+PLATE_JOINT_DIP_M = -0.022  # m: subtle joint dip felt on steering wheel and suspension
+PLATE_JOINT_RAMP_M = 0.75   # m: half-cosine ramp each side of the joint
+
+_RU_DT = {}
+_RU_DT_LOCK = threading.Lock()
+
+
+def _is_ru_frame(frame):
+    if frame is None:
+        return False
+    la, lo = float(getattr(frame, "lat0", 0.0)), float(getattr(frame, "lon0", 0.0))
+    if not (41.0 <= la <= 82.5 and (lo >= 19.5 or lo <= -168.5)):
+        return False
+    try:
+        import countrybounds
+        return countrybounds.bundled().at(la, lo) == "RU"
+    except Exception:
+        return False
+
+
+def active_for(frame):
+    """Whether RU traffic calming + concrete plate joints are active for this frame."""
+    return RU_CALMING and _is_ru_frame(frame)
+
+
+def _ru_drive_tags(md):
+    if md is None:
+        return None
+    existing = drivetags.of(md)
+    if existing is not None:
+        return existing
+    fetcher = getattr(md, "fetcher", None)
+    cache_dir = getattr(md, "cache_dir", None)
+    if fetcher is None or not cache_dir:
+        return None
+    k = (str(cache_dir), id(fetcher))
+    with _RU_DT_LOCK:
+        got = _RU_DT.get(k)
+        if got is None:
+            got = _RU_DT[k] = drivetags.DriveTags(cache_dir, fetcher)
+        return got
+
+
+def plate_joint_features(frame, roads, min_base=0.0):
+    """(m, 6) feature rows for transverse expansion joints every 6 m on surface=concrete:plates roads."""
+    if roads is None or not len(roads):
+        return np.zeros((0, 6), np.float64)
+    col = roads.attrs.get("osm_surface")
+    if col is None:
+        col = roads.attrs.get("surface")
+    if col is None:
+        return np.zeros((0, 6), np.float64)
+    import dnp
+    import roads as roadsmod
+    out = []
+    ramp = max(PLATE_JOINT_RAMP_M, 0.5 * float(min_base))
+    for i in range(len(col)):
+        v = col[i]
+        if v is None:
+            continue
+        surf = str(v).strip().lower()
+        if surf not in PLATE_SURFACES:
+            continue
+        for part in roadsmod.ground_parts(roads, int(i)):
+            if len(part) < 2:
+                continue
+            e, n, _ = frame.geodetic_to_enu(part[:, 1], part[:, 0], 0.0)
+            xy = np.c_[np.asarray(e, np.float64), np.asarray(n, np.float64)]
+            s_ = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(xy, axis=0).T))]
+            total = float(s_[-1])
+            if total < PLATE_STEP_M:
+                continue
+            pos = np.arange(PLATE_STEP_M * 0.5, total - 1.0, PLATE_STEP_M)
+            if not len(pos):
+                continue
+            xs = np.interp(pos, s_, xy[:, 0])
+            ys = np.interp(pos, s_, xy[:, 1])
+            for x, y in zip(xs.tolist(), ys.tolist()):
+                out.append([x, y, PLATE_JOINT_DIP_M, ramp, 0.0, 0.0])
+    return np.array(out, np.float64).reshape(-1, 6)
 
 
 def _height_tag(v):
@@ -105,10 +193,11 @@ def profile_of(tags, country, min_base):
     return (float(h), float(ramp), float(top))
 
 
-def features(md, frame, plans, min_base):
+def features(md, frame, plans, min_base, ru_on=False):
     """(m, 6) feature rows [x, y, height, ramp, top, level] in the frame for the calming nodes round the plans, and their
     node ids (m,), ascending by id; None when the shards there could not be had (a fault: drivetags)."""
-    t = drivetags.of(md)
+    calming_on = drivefeat.CALMING or ru_on
+    t = _ru_drive_tags(md) if ru_on else drivetags.of(md)
     if t is None or not plans:
         return np.zeros((0, 6)), np.zeros(0, np.int64)
     xy = np.concatenate([np.asarray(p.xy, np.float64)[:, :2] for p in plans])
@@ -125,7 +214,7 @@ def features(md, frame, plans, min_base):
     for nid, nlo, nla, tags in nodes:
         if drivefeat.UNPAVED and str(tags.get("ford", "")).lower() in FORDS:
             prof = (-FORD_DIP_M, FORD_RAMP_M, FORD_TOP_M, 1.0)       # (level: drivefeat.rs)
-        elif drivefeat.CALMING and tags.get("traffic_calming"):
+        elif calming_on and tags.get("traffic_calming"):
             prof = profile_of(tags, cb.at(nla, nlo), min_base)
         else:
             continue
@@ -185,17 +274,20 @@ def ford_ways(frame, roads):
 
 
 def apply(md, frame, plans, min_base, roads=None):
-    """The calming features (and with BNE_UNPAVED the fords' dips; roads: the cell's road Features, their ford ways)
+    """The calming features (and with BNE_UNPAVED the fords' dips; in RU also concrete:plates slab joints)
     added to the road plans [(fid, Plan)] (in place); the features taken. A shard that cannot be had: nothing added
     (and drivetags' fault: the cell is planned again later)."""
-    if not (drivefeat.CALMING or drivefeat.UNPAVED) or not plans:
+    ru_on = active_for(frame)
+    if not (drivefeat.CALMING or drivefeat.UNPAVED or ru_on) or not plans:
         return 0
-    got = features(md, frame, [p for _f, p in plans], min_base)
-    if got is None:
-        return 0
-    feats, _ids = got
+    got = features(md, frame, [p for _f, p in plans], min_base, ru_on=ru_on)
+    feats = np.zeros((0, 6), np.float64) if got is None else got[0]
     if drivefeat.UNPAVED and roads is not None:
         feats = np.vstack([feats, ford_ways(frame, roads)])
+    if (drivefeat.CALMING or ru_on) and roads is not None:
+        plates = plate_joint_features(frame, roads, min_base)
+        if len(plates):
+            feats = np.vstack([feats, plates])
     if not len(feats):
         return 0
     n = 0

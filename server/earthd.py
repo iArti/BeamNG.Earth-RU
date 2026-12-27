@@ -4054,6 +4054,17 @@ class Server:
             rwalls = rwalls + fences.stone_walls(anchor.frame, infra_fn, box, elev, roads=near_roads)
         except Exception as ex:
             log.warning("stone walls: tile %s_%s: %s: %s", tx, ty, type(ex).__name__, ex)
+        import ruembankments
+        try:                        # BeamNG.Earth-RU: granite embankments and retaining walls (RU only)
+            def _water_fn(k):
+                return cell_fn(k).layers.get("water")
+            def _roads_fn(k):
+                return cell_fn(k).layers.get("roads")
+            rwalls = rwalls + ruembankments.walls(anchor.frame, infra_fn, box, elev, roads=near_roads,
+                                                  water_fn=_water_fn, roads_fn=_roads_fn,
+                                                  country=self.country(anchor))
+        except Exception as ex:
+            log.warning("ru embankments: tile %s_%s: %s: %s", tx, ty, type(ex).__name__, ex)
         tmesh = roadmeshmod.tunnel(chunks, (x0, y0, 0.0), rwalls)
         import railways
         rail_props = []                 # (buffer stops and the walk signs at footway crossings: railways.tile_mesh's furniture)

@@ -1147,6 +1147,16 @@ class SeaCarver:
         q = np.pad(cm, 1)
         inner = np.all(np.stack([q[a:a + e.shape[0], b:b + e.shape[1]] for a in range(3) for b in range(3)]), axis=0)
         flat = np.zeros(e.shape, bool)
+        wide_coarse = np.zeros(e.shape, bool)
+        # Check whether this cell sits on coarse DEM (Copernicus/ArcticDEM/FABDEM, no lidar).
+        is_coarse = False
+        coarse_fn = getattr(self.dem, "coarse_at", None)
+        if coarse_fn is not None:
+            try:
+                clat, clon = _lonlat(ox + m.shape[1] * 0.5, oy + m.shape[0] * 0.5)
+                is_coarse = bool(coarse_fn(float(clat), float(clon)))
+            except Exception:
+                is_coarse = False
         for comp in _components(cm):
             core = inner[comp]          # judged away from its edge (the outline's cells there read the banks)
             if core.any():
@@ -1157,12 +1167,25 @@ class SeaCarver:
                 if p90 <= RIVER_FLAT_M or (int(core.sum()) >= 200 and float(np.percentile(diff, 50)) <= 0.15
                                            and p90 <= 0.80):
                     flat[comp] = True
+                    if is_coarse and int(core.sum()) >= 50:
+                        wide_coarse[comp] = True
         # the surface smoothed over the river's own samples (a flattened DEM still steps by ~0.6 m within
         # 128 m below a dam: tiles fitted to it split into dozens of small ones, 2026-10-13)
-        sm = _box_mean(np.where(cm & np.isfinite(lo), lo, 0.0), (cm & np.isfinite(lo)).astype(np.float64),
-                       RIVER_SMOOTH)
+        # BeamNG.Earth-RU: on coarse DEM, bank heights (5-8 m) smear 15-30 m into the river outline, lifting `lo`
+        # near the shore and causing stepped squares + dry gaps. Weight the box-mean by interior `inner` samples
+        # on wide coarse-DEM rivers and keep the entire mapped OSM river polygon wet up to the exact bank.
+        if wide_coarse.any():
+            core_ok = wide_coarse & inner & np.isfinite(lo)
+            sm_core = _box_mean(np.where(core_ok, lo, 0.0), core_ok.astype(np.float64), max(RIVER_SMOOTH, 6))
+            sm_all = _box_mean(np.where(cm & np.isfinite(lo), lo, 0.0), (cm & np.isfinite(lo)).astype(np.float64),
+                               RIVER_SMOOTH)
+            sm = np.where(wide_coarse & np.isfinite(sm_core), sm_core, sm_all)
+        else:
+            sm = _box_mean(np.where(cm & np.isfinite(lo), lo, 0.0), (cm & np.isfinite(lo)).astype(np.float64),
+                           RIVER_SMOOTH)
         lvl = np.round(sm[cj, ci] / LEVEL_Q) * LEVEL_Q
-        ok = flat[cj, ci] & (e[cj, ci] <= lvl + WATER_BANK_M) & np.isfinite(lvl)
+        bank_cap = np.where(wide_coarse[cj, ci], 10.0, WATER_BANK_M)
+        ok = flat[cj, ci] & (e[cj, ci] <= lvl + bank_cap) & np.isfinite(lvl)
         out = np.full(m.shape, np.nan, np.float32)
         out[jj, ii] = np.where(ok, lvl, np.nan)
         return out

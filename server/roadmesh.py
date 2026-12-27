@@ -3218,7 +3218,7 @@ def _retaining_walls(walls, origin, P, T, UV, M, nv):
         face_lo = np.c_[b, foot] - origin
         face_hi = np.c_[b, top] - origin
         back_hi = np.c_[back, btop] - origin
-        cop = np.minimum(WALL_COPING_M, thick)
+        cop = thick if w.get("all_stone") else np.minimum(WALL_COPING_M, thick)
         cop_hi = np.c_[b - tw * cop[:, None], top] - origin
         quads = [(face_lo, face_hi, foot, top, face_m), (face_hi, cop_hi, None, float(np.mean(cop)), face_m)]
         if (thick > cop + 0.01).any():          # the soil behind the coping (a parapet is all stone)

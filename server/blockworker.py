@@ -1681,6 +1681,7 @@ def _roads_tile_cached(aid, lat, lon, zoom, tx, ty, out_dir, vfs_dir, sidewalks,
     import threedmr
     import ruhouses
     import rusidewalks
+    import ruembankments
     from cliffsettings import SETTINGS as cliff_settings
     de = ()                         # (the German junction signs on near Germany: the border data in use too)
     if de_junctions:
@@ -1693,6 +1694,7 @@ def _roads_tile_cached(aid, lat, lon, zoom, tx, ty, out_dir, vfs_dir, sidewalks,
                     pole_profile, threedmr.FEATURE_VERSION, threedmr.local_signature(os.path.dirname(out_dir)),
                     *(ruhouses.cache_key(geodesy.EnuFrame(lat, lon), roadsmod_tile_bbox(tx, ty), country=country) if buildings else ()),
                     *(("ruwalks", rusidewalks.VERSION),) if str(country or "").upper() == "RU" else (),
+                    *(("ruembank", ruembankments.VERSION),) if ruembankments.ON and str(country or "").upper() == "RU" else (),
                     *_radar_key(), bool(towns_on), roadwear.wear_key(wear, lat), bool(roadsmod.ROADS_IN_GROUND),
                     *_surf_tags(geodesy.EnuFrame(lat, lon), *roadsmod_tile_bbox(tx, ty)),
                     _nyc_key(geodesy.EnuFrame(lat, lon), roadsmod_tile_bbox(tx, ty)) if buildings else None,
@@ -2404,6 +2406,16 @@ def _tile_parts(mark, frame, tile, zoom, g, buildings, left_hand, mph, gas_stati
         rwalls = rwalls + fences.stone_walls(frame, infra_fn, box, elev, roads=near_roads)
     except Exception as ex:
         log.warning("stone walls: tile %s_%s: %s: %s", tx, ty, type(ex).__name__, ex)
+    import ruembankments
+    try:                            # BeamNG.Earth-RU: granite embankments and retaining walls (RU only)
+        def _water_fn(k):
+            return cell_fn(k).layers.get("water")
+        def _roads_fn(k):
+            return cell_fn(k).layers.get("roads")
+        rwalls = rwalls + ruembankments.walls(frame, infra_fn, box, elev, roads=near_roads,
+                                              water_fn=_water_fn, roads_fn=_roads_fn, country=country)
+    except Exception as ex:
+        log.warning("ru embankments: tile %s_%s: %s: %s", tx, ty, type(ex).__name__, ex)
     P.tmesh = roadmeshmod.tunnel(chunks, (x0, y0, 0.0), rwalls)
     mark("tunnel_mesh")
     from cliffsettings import SETTINGS as cliff_settings
@@ -2872,6 +2884,7 @@ def _geo_content_key(key, zoom, buildings, left_hand, mph, gas_stations, buried,
     import geotiles
     import ruhouses
     import rusidewalks
+    import ruembankments
     from cliffsettings import SETTINGS as cliff_settings
     z, gx, gy = geotiles.parse(key)
     tile = geotiles.geobox(gx, gy, z)
@@ -2893,6 +2906,7 @@ def _geo_content_key(key, zoom, buildings, left_hand, mph, gas_stations, buried,
                        pole_profile, threedmr.FEATURE_VERSION, threedmr.local_signature(models_dir), *_radar_key(),
                        *(ruhouses.cache_key(tile.frame, tile.box, country=country) if buildings else ()),
                        *(("ruwalks", rusidewalks.VERSION),) if str(country or "").upper() == "RU" else (),
+                       *(("ruembank", ruembankments.VERSION),) if ruembankments.ON and str(country or "").upper() == "RU" else (),
                        bool(towns_on), roadwear.wear_key(wear, _geo_lat(key)), *_surf_tags(tile.frame, *tile.box[:4]),
                        # (the ground rules: rules, the server's own when it asks, earthd.Server.geo_content_key)
                        ("rules", _ground_rules() if rules is None else rules),

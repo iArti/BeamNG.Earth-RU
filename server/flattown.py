@@ -23,11 +23,13 @@ from collections import OrderedDict
 import numpy as np
 
 ON = os.environ.get("BNE_FLAT_TOWN", "1") != "0"
-VERSION = 2                     # raise with every change to what it makes (dem.py's mirror key carries it)
+VERSION = 3                     # raise with every change to what it makes (dem.py's mirror key carries it)
 LEVEL_Z = 13                    # the smoothing's tiles (~2.4 km at 60 N)
-GRID = 128                      # their grid (px a side): ~19 m at 60 N
-SMOOTH_M = 150.0                # Gaussian sigma of the smoothing (m)
-DENSE_SIGMA_M = 60.0
+GRID = 256                      # their grid (px a side): ~9.5 m at 60 N
+SMOOTH_M = 48.0                 # Gaussian sigma of urban building-mound smoothing (m)
+HILL_SIGMA_M = 90.0             # scale (m) at which real hill slopes are measured
+SLOPE_LO, SLOPE_HI = 0.035, 0.085  # macro terrain grade (m/m) where flattening tapers from 1 to 0
+DENSE_SIGMA_M = 50.0
 DENSE_LO, DENSE_HI = 0.45, 0.75
 WATER_CLASS = 80                # ESA WorldCover permanent water
 WATER_KEEP_M = 15.0             # water and this far round it keep their heights
@@ -92,7 +94,16 @@ class FlatTown:
         land = np.ones(h.shape, bool) if cls is None else (cls != WATER_CLASS) & (cls != 0)
         land &= h != 0.0                                    # (not the sea)
         px = arcticdem.pixel_m(LEVEL_Z, cy, GRID)
-        out = norm_smooth(h, land.astype(np.float32), SMOOTH_M / px)[GRID:2 * GRID, GRID:2 * GRID]
+        land_f = land.astype(np.float32)
+        sm = norm_smooth(h, land_f, SMOOTH_M / px)
+        # Preserve real hills (Vorobyovy Gory, Nizhny Novgorod, Sochi, Pulkovo):
+        # measure macro terrain grade and taper urban flattening off on steep slopes.
+        macro = norm_smooth(h, land_f, HILL_SIGMA_M / px)
+        gy, gx = np.gradient(macro, px)
+        slope = np.hypot(gx, gy)
+        flat_w = np.clip((SLOPE_HI - slope) / (SLOPE_HI - SLOPE_LO), 0.0, 1.0).astype(np.float32)
+        blended = h * (1.0 - flat_w) + sm * flat_w
+        out = blended[GRID:2 * GRID, GRID:2 * GRID].astype(np.float32)
         with self._lock:
             self._cells[key] = out
             while len(self._cells) > CELLS_KEPT:

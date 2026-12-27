@@ -3182,11 +3182,11 @@ class _Planner:
                 except Exception as e:      # the road's own core rather than none
                     _caught(e)
                     log.debug("grading: hairpins of %s: %s: %s", key, type(e).__name__, e)
-            if (drivefeat.CALMING or drivefeat.UNPAVED) and plans:
+            import calming
+            if (drivefeat.CALMING or drivefeat.UNPAVED or calming.active_for(self.frame)) and plans:
                 # the mapped speed bumps / humps / tables in the roads' profiles (calming.py), after every pass that
                 # moves a road's heights (before the corners graded to them and the trim to the cell's box)
                 try:
-                    import calming
                     calming.apply(self.md, self.frame, plans[:len(pspecs)], calming.lattice_min_base(), feats)
                 except Exception as e:      # the roads as graded rather than no grading
                     _caught(e)
