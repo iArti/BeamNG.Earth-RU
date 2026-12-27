@@ -903,18 +903,21 @@ class Style:
     wall_paints: [(weight, (r, g, b))] the plain walls' tints (None: wall_tints); roof_paints: [(weight, roof
     material, (r, g, b))] the tints of unmapped pitched roofs (None: roofs); eaves: (share of pitched-roof houses
     with wide eaves, least width m, most width m) (None: every roof EAVE_M); house_brick: the share of detached houses
-    in brick (None: 0.35 of brick); pieces: the STYLES name a long footprint's pieces take (its rules read the tile).
+    in brick (None: 0.35 of brick); pieces: the STYLES name a long footprint's pieces take (its rules read the tile);
+    box_fill: a footprint filling less of its box than this has its pitched roof and walls on its own outline (None:
+    HF_BOX_FILL).
     Coarse boxes by region until a facade-material map; the US ones keep their earlier behaviour."""
 
     def __init__(self, name, brick, walls, porch, flat, hipped, roofs, pitch=None, paint=0.3, wall_tints=None,
                  wood=False, attached=0.0, barn_red=0.0, stone=0.0, one_storey=None, core=1.0, wall_paints=None,
-                 roof_paints=None, eaves=None, house_brick=None, pieces=None):
+                 roof_paints=None, eaves=None, house_brick=None, pieces=None, box_fill=None):
         self.name, self.brick, self.walls, self.porch, self.flat = name, brick, walls, porch, flat
         self.barn_red, self.stone = barn_red, stone
         self.hipped, self.roofs, self.pitch, self.paint, self.wall_tints = hipped, roofs, pitch, paint, wall_tints
         self.wood, self.attached = wood, attached
         self.one_storey, self.core, self.wall_paints, self.roof_paints = one_storey, core, wall_paints, roof_paints
         self.eaves, self.house_brick, self.pieces = eaves, house_brick, pieces
+        self.box_fill = box_fill
 
 
 _US_ROOFS = ((ROOF_SLATE, (0, 1, 2, 3)), (ROOF_SHINGLE, (0, 1, 2, 3)))
@@ -968,6 +971,7 @@ NZ_WALL_PAINTS = (
 # materials, as seen in the same photos (260 houses, towns weighted as above): weatherboard 66 %, plaster 18 %,
 # brick 16 %
 NZ_HOUSE_BRICK = 0.16                                   # Style.house_brick
+NZ_BOX_FILL = 0.95      # Style.box_fill: its houses' small wings and notches drawn, not squared off to a box
 NZ_HOUSE_WALLS = ((SIDING, 0.78), (STUCCO, 0.22))       # Style.walls: of the houses not brick
 
 # the other buildings outside town centres, mapped as none of these or one of NZ_LOW_CLASSES: Wellington's lidar puts
@@ -1020,7 +1024,7 @@ STYLES = {
     "new_zealand": Style("new_zealand", 0.2, NZ_HOUSE_WALLS, 0.25, 0.05, 0.7,
                          ((ROOF_CORRUGATED, (0, 1, 4)),), pitch=24.0, paint=0.0, one_storey=NZ_ONE_STOREY,
                          core=NZ_CORE_COVERAGE, wall_paints=NZ_WALL_PAINTS, roof_paints=NZ_ROOF_PAINTS,
-                         eaves=NZ_EAVES, house_brick=NZ_HOUSE_BRICK, pieces="oceania"),
+                         eaves=NZ_EAVES, house_brick=NZ_HOUSE_BRICK, pieces="oceania", box_fill=NZ_BOX_FILL),
     # South Asia (India, Pakistan, Bangladesh, Sri Lanka, Nepal): a concrete frame and brick under plaster, flat terrace
     # roofs, pastel and whitewashed walls, metal roofs on sheds (OmdevShastri, PR #146)
     "south_asia": Style("south_asia", 0.08, ((STUCCO, 0.92),), 0.0, 0.94, 0.2, (_CLAY, (ROOF_METAL, (0, 1, 3))),
@@ -1427,9 +1431,10 @@ def plan(ring, attrs, neighbours=0, lat=None, lon=None, look=None, town=False, d
         # church keeps its nave's box)
         roof = "flat" if (church or roof not in HF_FORMS or (box_fill < HF_MIN_FILL and not mapped_hf)
                           or len(ring) > HF_MAX_VERTS) else roof
-    hf = roof in HF_FORMS and not church and (box_fill < HF_BOX_FILL or (holed and roof in SKEL_FORMS)) \
+    fill_cut = style.box_fill or HF_BOX_FILL
+    hf = roof in HF_FORMS and not church and (box_fill < fill_cut or (holed and roof in SKEL_FORMS)) \
         and len(ring) <= HF_MAX_VERTS
-    if mapped_hf and roof in HF_FORMS and (shw < 2.0 or shw > 14.0 or box_fill < HF_BOX_FILL):
+    if mapped_hf and roof in HF_FORMS and (shw < 2.0 or shw > 14.0 or box_fill < fill_cut):
         hf = True               # (its box's span says nothing of it: the slopes over the outline itself)
     # (a hipped-style roof over the outline and its yards by the straight skeleton: its rise from the skeleton itself,
     # so the walls stop where the roof starts; a mapped roof height its slope; else the region's pitch, capped)
@@ -4635,6 +4640,11 @@ ROAD_CLEAR_ML_SHARE = 0.5       # ... of a machine-learned one (more: left out)
 ROAD_CLEAR_ML_DEPTH_M = 1.0     # m: a machine-learned footprint reaching further into the lanes is left out, not cut (an
                                 # outline traced off a photo is seldom off by more; deeper: a vehicle, or a house the
                                 # road has replaced since the photo)
+# India: houses stand at the carriageway's edge (Shahjahanpur, 500 m square: 21 of its ML houses dropped, ordinary ~100 m2
+# ones), so a machine-learned footprint there is cut back to the lane edge unless a lot of it lies in the lanes.
+ROAD_CLEAR_ML_DEPTH_IN_M = 2.5  # m: deeper into the lanes (India): left out, as elsewhere
+ROAD_CLEAR_ML_SHARE_IN = 0.8    # ... of its area (India)
+ROAD_CLEAR_IN_MIN_W_M = 3.0     # m: a cut remainder thinner than this (India) is left out
 ROAD_CLEAR_STEP_M = 0.5         # m between the samples of a footprint
 ROAD_CLEAR_PASSAGE_H = 4.5      # m: a passage's clear height under a mapped building the road runs into (ROAD_PASSAGE_H)
 ROAD_CLEAR_LINTEL_M = 2.5       # m of building over it at least (a storey), else it stands beside the road in pieces
@@ -4793,6 +4803,60 @@ def _clear_passages(items, passages, frame, x0, y0, elev, count):
     return items + extra
 
 
+def _min_width(r):
+    """The least width (m) of the polygon r (n, 2): its narrowest extent over the directions of its edges."""
+    r = np.asarray(r, np.float64)[:, :2]
+    e = np.roll(r, -1, 0) - r
+    ln = np.sqrt(e[:, 0] * e[:, 0] + e[:, 1] * e[:, 1])
+    ok = ln > 1e-6
+    if not ok.any():
+        return 0.0
+    u = e[ok] / ln[ok, None]
+    nrm = np.stack([-u[:, 1], u[:, 0]], 1)
+    p = r[:, 0:1] * nrm[:, 0][None, :] + r[:, 1:2] * nrm[:, 1][None, :]
+    return float((p.max(0) - p.min(0)).min())
+
+
+def _india_cut_ok(spec, ring, share, depth, frame, x0, y0):
+    """True when a machine-learned footprint that road_clearance would leave out is kept cut back instead: it stands in
+    India (its centroid: BOX, then the border bands), at most ROAD_CLEAR_ML_DEPTH_IN_M deep in the lanes and
+    ROAD_CLEAR_ML_SHARE_IN of it, and what is left is MIN_AREA_M2 large and ROAD_CLEAR_IN_MIN_W_M wide."""
+    if share > ROAD_CLEAR_ML_SHARE_IN or depth > ROAD_CLEAR_ML_DEPTH_IN_M:
+        return False
+    ring = np.asarray(ring, np.float64)
+    if len(ring) < 3 or not np.isfinite(ring).all():
+        return False
+    if abs(_area2(ring)) / 2 < MIN_AREA_M2 or _min_width(ring) < ROAD_CLEAR_IN_MIN_W_M:
+        return False
+    c = np.asarray(spec.ring, np.float64)[:, :2].mean(0)
+    la, lo, _ = frame.enu_to_geodetic(np.array([c[0] + x0]), np.array([c[1] + y0]), np.zeros(1))
+    return _in_india(float(la[0]), float(lo[0]))
+
+
+INDIA_BOX = (6.0, 68.0, 37.5, 97.5)      # (lat_min, lon_min, lat_max, lon_max): India with some margin, a quick reject
+
+
+def _in_india(lat, lon):
+    """The point is inside India's border (INDIA_BOX first, then the bundled border bands). No border data: no (india_key
+    says so in the tile's key); a lookup that fails: no, and the build is not kept (germany.code_at)."""
+    if not (INDIA_BOX[0] <= lat <= INDIA_BOX[2] and INDIA_BOX[1] <= lon <= INDIA_BOX[3]):
+        return False
+    import germany
+    return germany.code_at(lat, lon) == "IN"
+
+
+def india_key(frame, box):
+    """The revisit key part of a building tile over the frame-local box (x0, y0, x1, y1): the border data India's
+    houses are told by (germany.signature: marked absent without the data, so a tile built before it came is built
+    again) where the box meets INDIA_BOX; () elsewhere (the key as before, the border data not asked)."""
+    x0, y0, x1, y1 = (float(v) for v in tuple(box)[:4])
+    la, lo, _ = frame.enu_to_geodetic(np.array([x0, x1, x0, x1]), np.array([y0, y0, y1, y1]), np.zeros(4))
+    if la.max() < INDIA_BOX[0] or la.min() > INDIA_BOX[2] or lo.max() < INDIA_BOX[1] or lo.min() > INDIA_BOX[3]:
+        return ()
+    import germany
+    return (("in-houses-v1", germany.signature()),)
+
+
 def _clear_roads(items, carriageways, frame, x0, y0, elev, count):
     """road_clearance over the ground carriageways (its cut / left out / passage rules)."""
     seg, half = carriageways
@@ -4802,14 +4866,17 @@ def _clear_roads(items, carriageways, frame, x0, y0, elev, count):
     fast.require(243, "footprint_clear")
     out_xy, out_off, status, share, depth, _over = fast._ef.footprint_clear(
         np.ascontiguousarray(np.concatenate(rings)), off, boxed, seg, half, ROAD_CLEAR_TOL_M, ROAD_CLEAR_MARGIN_M,
-        max(ROAD_CLEAR_SHARE, ROAD_CLEAR_ML_SHARE), ROAD_CLEAR_STEP_M)
+        max(ROAD_CLEAR_SHARE, ROAD_CLEAR_ML_SHARE, ROAD_CLEAR_ML_SHARE_IN), ROAD_CLEAR_STEP_M)
     drop, cut, split = set(), [], []
     for j, k in enumerate(idx):
         spec = items[k][0]
         st = int(status[j])
         if st == 1 and (share[j] > (ROAD_CLEAR_ML_SHARE if spec.ml else ROAD_CLEAR_SHARE)
                         or (spec.ml and depth[j] > ROAD_CLEAR_ML_DEPTH_M)):
-            st = 2              # (more than its share, or a machine-learned one deep in the lanes: as one the cut could
+            if spec.ml and _india_cut_ok(spec, out_xy[out_off[j]:out_off[j + 1]], share[j], depth[j], frame, x0, y0):
+                pass            # (India: a house at the road's edge is cut back, not left out)
+            else:
+                st = 2          # (more than its share, or a machine-learned one deep in the lanes: as one the cut could
                                 # not clear)
         if st == 1:
             cut.append((k, np.asarray(out_xy[out_off[j]:out_off[j + 1]], np.float64)))
@@ -5511,8 +5578,14 @@ def tile_buildings(frame, x0, y0, x1, y1, layers, elev, water=None, part_layers=
                 if h_ is None or not np.isfinite(h_):
                     fl_ = a["num_floors"][i] if a.get("num_floors") is not None else None
                     h_ = float(fl_) * 3.2 if fl_ is not None and np.isfinite(fl_) else 0.0
-                if h_ < min_size[0] and abs(float(dnp.dot(e[:-1], n[1:]) - dnp.dot(e[1:], n[:-1]))) / 2 < min_size[1]:
-                    continue
+                if h_ < min_size[0]:
+                    ar_ = abs(float(dnp.dot(e[:-1], n[1:]) - dnp.dot(e[1:], n[:-1]))) / 2
+                    if ar_ < min_size[1]:
+                        continue
+                    if len(min_size) > 2 and ar_ < min_size[2]:
+                        la_, lo_, _ = frame.enu_to_geodetic(np.array([cx]), np.array([cy]), np.zeros(1))
+                        if not _in_india(float(la_[0]), float(lo_[0])):
+                            continue        # (min_size[1] is India's: elsewhere min_size[2])
             if turbines is None:
                 turbines = turbine_points(frame, x0, y0, x1, y1)
             if turbines and turbine_base(e, n, turbines):
@@ -7481,11 +7554,14 @@ FAR_LAYERS = ("buildings", "building_parts", "infrastructure", "roads", "water")
 
 
 def measured_wait(md, keys, wait=True):
-    """A building tile's wait for its cells' measured buildings that come per map cell (France's BD TOPO: MapData.cell
-    joins them once they are here), all together and bounded (bdtopo.WAIT_S): their downloads run beside the cells'
-    own from the tile's start (MapData.warm). wait=False: started, not waited for (the skyline's: render-only, built
-    again on a later visit). A map without them: nothing."""
+    """A building tile's wait for its cells' measured buildings that come per map cell (France's BD TOPO, Hong Kong's
+    Lands Department layer: MapData.cell joins them once they are here), all together and bounded (bdtopo.WAIT_S):
+    their downloads run beside the cells' own from the tile's start (MapData.warm). wait=False: started, not waited
+    for (the skyline's: render-only, built again on a later visit). A map without them: nothing."""
     w = getattr(md, "bdtopo_wait", None)
+    if w is not None:
+        w(keys, wait)
+    w = getattr(md, "hkbuildings_wait", None)       # (Hong Kong's, hkbuildings.py)
     if w is not None:
         w(keys, wait)
 
@@ -7681,6 +7757,7 @@ SKY_SEND_M = float(os.environ.get("BNE_SKY_SEND_M", "4800"))
 SKY_DROP_M = SKY_SEND_M + 800.0
 SKY_PER_POSE = 2
 SKY_MIN_AREA_M2 = 40.0      # (sheds left out ...
+SKY_MIN_AREA_M2_IN = 20.0   # ... in India 20: its ordinary houses are 25-60 m2, 35-55 % of them were left out at 1.3-3 km
 SKY_SLENDER_H = 30.0        # ... but not a mast or a spire this tall)
 # The skyline from the buildings' parts too: Woolworth's tower (parts to 241 m over a 120 m outline) was 120 m in it, so
 # from the Brooklyn Bridge (0.8 km) it was missing, and One World Trade Center a box in the outline's default look with
@@ -7890,6 +7967,14 @@ def pack_meshes(items, style=None):
     return out
 
 
+def _box_touches_india(frame, x0, y0, x1, y1):
+    """The square's corners or middle stand in India (a tile that may hold Indian houses)."""
+    xs = np.array([x0, x1, x0, x1, (x0 + x1) / 2])
+    ys = np.array([y0, y0, y1, y1, (y0 + y1) / 2])
+    la, lo, _ = frame.enu_to_geodetic(xs, ys, np.zeros(5))
+    return any(_in_india(float(a), float(b)) for a, b in zip(la, lo))
+
+
 def sky_items(frame, box, keys, md, ground, lamp_region=None, own=None):
     """The skyline's buildings of box (x0, y0, x1, y1) in frame over map cells keys: (picked items, lamps), or None when
     the cells are not at hand (fetched in the background: asked again later). own: a geotile's box (its own buildings
@@ -7907,7 +7992,10 @@ def sky_items(frame, box, keys, md, ground, lamp_region=None, own=None):
     measured_wait(md, keys, wait=False)
     cds = [md.cell(k, layers=sky_layers, kind="background") for k in keys]
     layers = [c.layers.get("buildings") for c in cds]
-    items = tile_buildings(frame, x0, y0, x1, y1, layers, ground, min_size=(SKY_SLENDER_H, SKY_MIN_AREA_M2), own=own,
+    min_size = (SKY_SLENDER_H, SKY_MIN_AREA_M2)
+    if _box_touches_india(frame, x0, y0, x1, y1):       # (India's smaller houses: the lower area, tested per building)
+        min_size = (SKY_SLENDER_H, SKY_MIN_AREA_M2_IN, SKY_MIN_AREA_M2)
+    items = tile_buildings(frame, x0, y0, x1, y1, layers, ground, min_size=min_size, own=own,
                            part_layers=[c.layers.get("building_parts") for c in cds] if SKY_PARTS else (),
                            parts_min_top=SKY_PARTS_MIN_M, years=years, colours=colours)
     size = max(x1 - x0, y1 - y0)
@@ -8057,6 +8145,9 @@ def photo_mask(frame, x0, y0, size, px, md):
     la, lo, _ = frame.enu_to_geodetic(np.array([x0, x0 + size, x0, x0 + size]),
                                       np.array([y0, y0, y0 + size, y0 + size]), 0.0)
     keys = mapcells.cells_for_bbox(float(la.min()), float(lo.min()), float(la.max()), float(lo.max()))
+    w = getattr(md, "hkbuildings_wait", None)       # (Hong Kong's measured heights, which the lean below reads)
+    if w is not None:
+        w(keys)
     img = Image.new("L", (px, px), 0)
     draw = ImageDraw.Draw(img)
     mpp = size / px

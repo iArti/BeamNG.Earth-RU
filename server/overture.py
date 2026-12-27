@@ -705,7 +705,10 @@ class StacIndex:
             item = self._json(href, os.path.join(self._dir(theme, typ), "items", name), kind)
             a = item["assets"]
             urls = [a["aws"]["href"]] + ([a["azure"]["href"]] if "azure" in a else [])
-            out.append((urls[0].rsplit("/", 1)[-1], urls, int(a["aws"]["file:size"])))
+            name = urls[0].rsplit("/", 1)[-1]
+            with self._lock:    # (the file's STAC box by its name, as a bundle's rows give it: for bnwtunit; no reader)
+                c.setdefault("boxes", {})[name] = bb
+            out.append((name, urls, int(a["aws"]["file:size"])))
         return out
 
 
@@ -728,6 +731,20 @@ SIMPLIFIED_MB = 64             # simplified whole polygons kept per process (_si
 _SIMPLIFIED = OrderedDict()
 _SIMPLIFIED_BYTES = [0]
 _SIMPLIFIED_LOCK = threading.Lock()
+
+
+def _whole_parquet(path):
+    """Is path a Parquet file with both its ends ("PAR1")? A power cut soon after a copy was written left it at its full
+    size with only zeros in it (NTFS keeps a rename whose data never reached the disk); it was then read, and failed,
+    on every visit."""
+    try:
+        with open(path, "rb") as f:
+            if f.read(4) != b"PAR1":
+                return False
+            f.seek(-4, os.SEEK_END)
+            return f.tell() >= 8 and f.read(4) == b"PAR1"
+    except OSError:
+        return False
 
 
 def _simplified(wkb, parts):
@@ -1198,8 +1215,8 @@ class Reader:
             path = u.split("://", 1)[-1]
             d = os.path.join(files[path].cache_dir, RG_DIR)
             f = os.path.join(d, f"{layer}_{tag}_{int(a)}_{int(b)}.parquet")
-            if not os.path.exists(f):
-                got, mine = xproc.once(f + ".lock", lambda f=f: f if os.path.exists(f) else None, RG_WAIT_S, kind)
+            if not _whole_parquet(f):       # (absent, or cut short: made (again))
+                got, mine = xproc.once(f + ".lock", lambda f=f: f if _whole_parquet(f) else None, RG_WAIT_S, kind)
                 if got is None:
                     try:
                         os.makedirs(d, exist_ok=True)

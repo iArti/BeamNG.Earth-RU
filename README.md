@@ -6,17 +6,17 @@ real curvature of the Earth.
 
 **TLDR:** a streamed, 1:1 scale Earth for BeamNG.drive (beta).
 
-**Download (BeamNG.Earth 1.11.4 beta; all releases: [latest release](https://github.com/TecnaGamer/BeamNG.Earth/releases/latest)):**
+**Download (BeamNG.Earth 1.11.6 beta; all releases: [latest release](https://github.com/TecnaGamer/BeamNG.Earth/releases/latest)):**
 
 | Your system | Download (direct) | Then |
 |---|---|---|
-| Windows PC | [BeamNG.Earth-1.11.4-beta.exe](https://github.com/TecnaGamer/BeamNG.Earth/releases/download/v1.11.4-beta/BeamNG.Earth-1.11.4-beta.exe) | Start Steam, double-click it (if Windows warns: More info, then Run anyway), keep the console window open. |
-| Linux PC or Steam Deck (Desktop Mode) | [BeamNG.Earth-1.11.4-beta-x86_64.AppImage](https://github.com/TecnaGamer/BeamNG.Earth/releases/download/v1.11.4-beta/BeamNG.Earth-1.11.4-beta-x86_64.AppImage) | Start Steam, make it executable (`chmod +x`), run it. |
-| Hosting a BeamMP server | [BeamNG.Earth-BeamMP-Server-1.11.4-beta.zip](https://github.com/TecnaGamer/BeamNG.Earth/releases/download/v1.11.4-beta/BeamNG.Earth-BeamMP-Server-1.11.4-beta.zip) | Unzip into your server and add BeamMP's own server program from their releases. |
+| Windows PC | [BeamNG.Earth-1.11.6-beta.exe](https://github.com/TecnaGamer/BeamNG.Earth/releases/download/v1.11.6-beta/BeamNG.Earth-1.11.6-beta.exe) | Start Steam, double-click it (if Windows warns: More info, then Run anyway), keep the console window open. |
+| Linux PC or Steam Deck (Desktop Mode) | [BeamNG.Earth-1.11.6-beta-x86_64.AppImage](https://github.com/TecnaGamer/BeamNG.Earth/releases/download/v1.11.6-beta/BeamNG.Earth-1.11.6-beta-x86_64.AppImage) | Start Steam, make it executable (`chmod +x`), run it. |
+| Hosting a BeamMP server | [BeamNG.Earth-BeamMP-Server-1.11.6-beta.zip](https://github.com/TecnaGamer/BeamNG.Earth/releases/download/v1.11.6-beta/BeamNG.Earth-BeamMP-Server-1.11.6-beta.zip) | Unzip into your server and add BeamMP's own server program from their releases. |
 
 Not sure? Windows: the `.exe`. Linux or Steam Deck: the `.AppImage`. Then in the game: Freeroam, pick the **BeamNG.Earth**
 level. Step by step: [Install and play](#install-and-play).
-Help: [discord.gg/tgf](https://discord.gg/tgf) (#beamng-earth). All files: [the release page](https://github.com/TecnaGamer/BeamNG.Earth/releases/tag/v1.11.4-beta).
+Help: [discord.gg/tgf](https://discord.gg/tgf) (#beamng-earth). All files: [the release page](https://github.com/TecnaGamer/BeamNG.Earth/releases/tag/v1.11.6-beta).
 
 **Install:** run the download; it installs the mod and starts the server and the game ([Install and play](#install-and-play)).
 **Chat and help:** [discord.gg/tgf](https://discord.gg/tgf), #beamng-earth. **Support:** [Ko-fi](https://ko-fi.com/tecnagamer) or [Patreon](https://www.patreon.com/tecnagamer).
@@ -81,7 +81,10 @@ Before sending code, read [CONTRIBUTING.md](https://github.com/TecnaGamer/BeamNG
   spaced as real street lamps are (North American design standards there, OpenStreetMap's mapped lamps elsewhere),
   and lit highways in towns and their ramps. Street lamps mapped in OpenStreetMap stand where they are mapped, as the
   post their mount names (high masts, straight masts, double arms), their arms toward the road
-  (`BNE_MAPPED_LAMPS=off` leaves them out).
+  (`BNE_MAPPED_LAMPS=off` leaves them out). In Hong Kong the Highways Department's lamp posts stand where the department has them
+  (OpenStreetMap has few there), as ordinary posts with their arms toward the road: one the road's carriageway covers
+  moves to its edge (or to the middle of a narrow median, or the far edge, where the near one is taken), one with no road within 40 m and ones on flyovers and in tunnels are left out; downloaded per map
+  cell in the background beside the map data, about 150 KB a cell, once (`BNE_HK_LAMPS=off` turns it off).
 - Buildings from Overture / OpenStreetMap with regional styles (US siding and brick, Alpine chalets, Nordic
   wood, Mediterranean stucco, East Asian and Latin American looks), real heights, roofs, windows, shopfronts,
   porches, churches with steeples, glass towers. Roof shapes mapped on building parts are kept and sloped along their
@@ -216,8 +219,12 @@ Before sending code, read [CONTRIBUTING.md](https://github.com/TecnaGamer/BeamNG
   rained (the same for everyone in multiplayer with the host's weather), with no water film in tunnels.
   An experimental "Weather sounds: Live" setting has the app make the thunder live (the rain stays the pre-recorded
   loops for now), through your default audio device at the game's volume, with the pre-recorded sounds as the fallback.
-- **Seasons**: the photos' colours and the trees' leaves follow the time of year (autumn colours, bare
-  trees in winter where the photos were taken leaf-off).
+- **Seasons** follow the real date by default. In **Settings > World > Season date**, choose **Manual** and
+  pick a month and day to see how the trees, grass and ground colours change. Choose **Real time** to follow
+  today's date again. Select **Restart world server** to apply either change while the game stays open.
+  The global forest type map helps keep conifers sparse in deciduous woodland. Winter reveals more of the
+  branches on trees that shed their leaves. Try July, late October and January in a temperate northern forest.
+  The date leaves the time of day, weather and snow alone, so real snow can still cover the grass.
 - **Real gravity**: the WGS84 gravity for your latitude and altitude plus the EGM2008 local anomalies, so
   gravity really is weaker on a mountain or at the equator.
 
@@ -242,6 +249,10 @@ Before sending code, read [CONTRIBUTING.md](https://github.com/TecnaGamer/BeamNG
   joined to the map's outlines, where the map itself does not say (Aix-en-Provence's old town: 4 000 of 4 800
   buildings measured, tiled pitched roofs instead of predicted flat blocks). Downloaded per map cell in the background
   beside the map data, about 0.1-0.6 MB once; `BNE_BDTOPO=off` turns it off.
+- Measured buildings in Hong Kong: each building part's height above the ground and storeys come from the Lands
+  Department's Building layer and are joined to the map's outlines where the map itself does not say (towers of
+  200 m that were drawn 4 m tall; a tower on a podium is measured from the ground under the podium). Downloaded per
+  map cell in the background beside the map data, up to 0.8 MB once; `BNE_HK_BUILDINGS=off` turns it off.
 - Measured massing in New York City: the setbacks, wedding-cake towers and crowns of the city's 3-D Building Model
   (NYC Open Data, 2014) as building parts on the map's outlines, downloaded per map cell from BeamNG.Earth's data site
   (`BNE_NYC_MASSING=off` turns it off). Rooftop water tanks on the city's mid-rise roofs use the stock water-tower model.
@@ -333,6 +344,8 @@ Before sending code, read [CONTRIBUTING.md](https://github.com/TecnaGamer/BeamNG
   search box do the same in one click. Ctrl+V pastes into the search and the other text boxes. Works with a controller,
   laid out like the stock map. Layers > **Highways** (off by default) draws the US Interstates and US routes with their
   shields while zoomed out, so you can see which highways a GPS route takes (closer in, Roads & labels shows every road).
+  Layers > **Roads driven tracker** (on by default): tracks where you have driven on the map with a glowing cyan
+  line and keeps a persistent exploration odometer across sessions; a dynamic map scale bar (metric / imperial) shows real-world distance.
 - **3D map** (experimental): a Google Earth style view in the game itself. Fly up from your car to see the whole
   globe with its photos, search for places, pick a spot with a click, set a GPS route or teleport there; its compass
   needle turns with the view. The map key opens the 2D or 3D map, whichever you used last, and each has a button for
@@ -408,8 +421,9 @@ Before sending code, read [CONTRIBUTING.md](https://github.com/TecnaGamer/BeamNG
     satellite colour and the map, with no 1 m photos to download: places load faster, most where the photo servers
     are slow or have no photos, but the ground shows less real detail where the map has none (unmapped ponds, drives
     and yards, crop stripes). Aerial photos uses the real 1 m photos where a free source exists; each square then
-    waits for its photo downloads. Either way the prebuilt shared road data is used. From the next world server
-    restart. `BNE_GEN_GROUND=off` forces the photos.
+    waits for its photo downloads. Either way the roads should be planned the same, so BeamMP players on either
+    choice should be able to use the same road plans (with the default download settings you receive plans that helpers
+    share, but your game does not upload new ones). From the next world server restart. `BNE_GEN_GROUND=off` forces the photos.
   - **Ground grid** (1 m / 2 m): how fine the ground you drive on is. 2 m (the Low and Medium presets) loads a
     quarter of the data each time the ground moves with you: shorter hitches while driving, at the cost of softer
     small bumps and road edges; from the next world server restart (Restart world server, below).

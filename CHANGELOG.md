@@ -4,8 +4,104 @@ What changed in each release of BeamNG.Earth, newest first.
 
 ## Unreleased
 
+### Added
+- Germany: the ten federal states that had no detailed aerial photos (Hamburg, Bremen, Schleswig-Holstein, Mecklenburg-Western Pomerania, Brandenburg, Saxony-Anhalt, Saxony, Thuringia, Saarland and Rhineland-Palatinate) should now get 20 cm photos from their open data on the near and middle ground (thanks Henner4746, #1542). Not yet checked in a game by us.
+- The 2D map should now show the roads you have driven as a cyan line that stays between sessions, with a total distance driven and a scale bar (Layers > Roads driven tracker, on by default; the distances stay on your computer). GitHub #365, thanks OmdevShastri, #494. Checked in a game.
+- Poland should now have its own road signs: the D-6 pedestrian crossing sign (also on the left of one-way roads), the yellow give-way sign and speed limits in Poland's own digits and sizes (thanks Mob1K7105, #1503). The crossing sign was checked in a game (Warsaw); the give-way and speed signs not yet.
+- Norway: two-lane roads and tunnels can take their centre and edge lines from the road authority's own survey (NVDB). Off by default: set BNE_NVDB_MARKINGS=on (thanks stormoliver4-svg, #1621). Not yet checked in a game.
+- Settings > World > Season date: pick a month and day, or follow the real date, for the colours of trees, grass and ground (Restart world server applies it). Deciduous woods should have fewer conifers, winter trees thinner crowns, and grass should look drier and thinner in winter (thanks cody196, #1781). Checked in a game for a January date. Only small oaks and young beeches keep their dead leaves through the winter, so new kinds of winter trees should cause fewer short pauses while you drive.
+- Hong Kong: street lamps should stand where the Highways Department's surveyed lamp posts are instead of at a guessed spacing; roads on flyovers and in tunnels keep guessed lamps (thanks glki6, #1492). Not yet checked in a game by us.
+- Hong Kong: many more buildings should have their real height and storeys, from the Lands Department's survey, where the map has none (thanks glki6, #1466). Not yet checked in a game by us.
+- Mapped footpath slabs (experimental, off by default; set BNE_MAPPED_FOOTPATHS=on with sidewalks on): separately mapped sidewalks and paved footways can be low, textured slabs with openings at driveways and crossings (thanks rohansouthwell-glitch, #1614). Checked in a game.
+- German road bridges (experimental, off by default; set BNE_BRIDGE_RAILINGS=on): their edges should get a raised concrete cap, a guard rail outside towns and a steel railing in place of the concrete parapet (thanks Tachy, #1587). Checked in a game on two bridges.
+- Australia: local streets, main roads and freeways should each have their own LED street lamp, taller and with longer arms on larger roads (thanks rohansouthwell-glitch, #1801). Not yet checked in a game by us.
+
 ### Changed
-- Overture's 2026-12-16 release (schema 2.1.0) should now be accepted: only the order of the bbox fields changed in the parts we read; not tested on a full first visit in a game.
+- With "Adaptive traffic amount" on (off by default), the number of cars should now also follow the kind of road, its lane count and the time of day: more on motorways, fewer on residential streets and at night (thanks OmdevShastri, #1381). Not yet checked in a game; in small towns or at night it may drop to one car or none.
+- In driver and passenger views, nearby raindrops now fade out farther from the camera, which should keep rain out of the cabin while leaving it visible beyond the windshield (thanks MihneaTeodorStoica, #1764). Not yet checked in a game by us.
+- Updating the mod should now replace only the files that changed, so a game that is already running should no longer briefly lose the BeamNG.Earth level during an update (thanks Madderose, #1419).
+- New Zealand: no-passing centre lines should now be yellow, scrub land should have the green bush floor, more houses should keep their own outline, and forests the map calls needle-leaved should be pine plantations. Trees are worked out again once everywhere after this update (thanks thrashcardiom, #1798). Not yet checked in a game.
+- Roads and railways should build faster while a map source cannot be reached (a download server down or blocked): the server should no longer work out the same unfinished road details again and again until the source answers. Nothing should change while every source answers. Not yet checked in a game.
+- Belgium: with "French and European road scenery" on (experimental), sidewalks without a mapped surface should now be slabs, pavers and some sett instead of asphalt or plain concrete (thanks IThinkImGood, #2178). Seen in a game by the author on one Brussels street only.
+- Belgium: the wedge between a motorway and its ramp should now have the V-shaped stripes of the Flemish road markings guide, 1 m wide and 2 m apart between 30 cm lines, instead of thin ones 12 m apart. A short wedge has narrower, closer ones, but not with Revamped roads (thanks IThinkImGood, #2186). Not yet checked in a game by us.
+- With the mapped road markings switch on (BNE_NODE_MARKINGS=on, off by default), the crosswalk drawn on each junction arm should now follow the crossing mapped there in OpenStreetMap: none where it is mapped as unmarked, plain bars for a zebra, bars between two lines for a ladder, and just the two lines where it is mapped that way (common in the US). Crossings the map says nothing about are drawn as before (thanks JimmyeJones, #1759). Not yet checked in a game.
+- India: more of the houses along the roads and in the far skyline should now be drawn. A house the Google or Microsoft building data puts up to 2.5 m into a road's lanes (and no more than 80 % of it) is cut back to the lane edge instead of being left out, so the roadside houses of Indian towns should no longer be missing; the skyline beyond the far buildings keeps houses down to 20 m2 instead of 40 m2 (about a third more buildings and mesh vertices in the far ring of the Shahjahanpur test area). Outside India both are as before (thanks yyppsk, #1842). Not yet checked in a game.
+
+### Fixed
+- Reduced the chance of a road tile failing to build on very narrow paved roads (1.6 to 2.0 m wide, as on some Philadelphia streets): they now get no dip (sag) puddles, while their gutter and wheel-path puddles stay (thanks focalfury, #1795). Not yet checked in a game.
+- Ghost Traffic 1.7 should keep spawning cars as you drive into newly loaded areas, without restarting traffic (thanks MihneaTeodorStoica, #1769). Not yet checked in a game.
+- Traffic should no longer drive both ways round a roundabout that has a bridge or viaduct passing over it (GitHub #1703, thanks Nukeys, #1724). Checked with new tests and in a game.
+- Parked cars should no longer appear along the median of a divided road that has no sidewalk profile (GitHub #1704, thanks Nukeys, #1723). Checked with a new test; not yet seen in a game.
+- A town roundabout's outer curb should no longer cut across the ring's lanes where a road joins it almost along the ring (GitHub #1702, thanks Nukeys, #1725). Checked with a new test and in a game.
+- Bridge decks iced over one night should now clear during a dry, sunny cold spell instead of staying icy for days: by day, frost and thin bare ice slowly turn to vapour below freezing (GitHub #1641, thanks Iliyarne, #1671). Not yet checked in a game.
+- Roads near long railway bridges should spend less time loading (GitHub #1327, thanks sudo65536, #1718). Not yet checked in a game.
+- Reduced the chance of motorways and trunk roads showing the wrong number of lanes where the lanes change within one stretch; this comes with the next weekly lane data, not with the update itself (thanks IliasR, #1523). Not yet checked in a game.
+- With the experimental closed (watertight) meshes on (off by default), sidewalks and curbs should no longer get stretched faces across driveways and crossings (thanks rohansouthwell-glitch, #1614). Not yet checked in a game.
+- Reduced the chance of a patch without roads where a dirt or gravel road lies near paved ones, with "French and European road scenery" on (seen near Jodoigne, Belgium): the road tile there could fail every time it was built (thanks IThinkImGood, #2188). Not yet checked in a game by us.
+- Reduced the chance of map data staying broken after a power cut: three more kinds of files that were left empty on disk should now be noticed and made again, instead of the places they cover missing roads, buildings, trees or town signs (thanks IThinkImGood, #2184). Checked with new tests only.
+- Belgium and western Germany: new areas away from the Dutch border should no longer wait up to 10 seconds for Dutch roof data that does not cover them (thanks IThinkImGood, #2183). Not yet checked in a game by us.
+- Netherlands: places you have not visited before should get measured roofs again; the source (3DBAG) moved to a new address in December 2026 and they fell back to predicted roofs (thanks IThinkImGood, #2182). Not yet checked in a game by us.
+- Germany, Estonia and Vienna: fewer houses should be drawn too low. Where the map only has a machine-learned guess of a building's height, the surveyed height is now used instead (thanks Henner4746, #2193). Buildings there are built once more on your next visit. Not yet checked in a game by us.
+- Station footbridges on sloping ground: reduced the chance of piers and stairs that float or are drawn wrong, also where ground heights are missing (thanks CodeWMLandfill, #2196). Checked with new tests only.
+- Reduced the chance of a second footbridge drawn on top of a road bridge that already has that sidewalk (thanks CodeWMLandfill, #2198). Checked with new tests only; some doubles in towns may stay.
+- Station platforms should no longer lie over a track where a railway line is mapped as one long piece or runs in a gentle S, and more platforms beside such tracks should appear (thanks IThinkImGood, #2192). Not yet checked in a game by us.
+- Belgium: station platforms without a mapped height should now be 0.76 m over the rails at larger stations and 0.55 m at smaller ones, after Infrabel's open data (thanks IThinkImGood, #2190). Not yet checked in a game by us.
+- Name boards at railway stations and departure boards at bus stations should now be in the country's own language in many more European countries, instead of in English only (thanks IThinkImGood, #2191). Not yet checked in a game by us.
+- Motorway exits: the striped wedge between a motorway and its ramp should now end on the painted lines beside it, and the ramp should have one line there instead of two side by side (thanks IThinkImGood, #2179). Not yet checked in a game by us.
+- Belgium: traffic lights should now go from red straight to green, without the red and amber phase before it that Germany and others have (thanks IThinkImGood, #2189). Not yet checked in a game by us.
+- The sea should no longer stand over low coastal land far from where you started (reported in Larnaca, Cyprus): its tiles were tilted against the Earth's curve instead of along it (GitHub #1705, thanks gorevyoneticisi, #2175). Not yet checked in a game.
+- Reduced the chance of mapped paved driveways getting road-lane wear or dirt edges that run out onto the street, also round the corners where they meet it (thanks rohansouthwell-glitch, #2162). Checked in a game by the author on one residential street; the corners with a new test only.
+- Japan: there should no longer be cars parked along the curbs of streets, where on-street parking is rare and needs a permit. Mapped car parks keep theirs (thanks gorevyoneticisi, #2176). Not yet checked in a game.
+
+## 1.11.6 beta (2026-12-21)
+
+**TLDR: which file do I need?**
+
+| Your system | Download (direct) | Then |
+|---|---|---|
+| Windows PC | [BeamNG.Earth-1.11.6-beta.exe](https://github.com/TecnaGamer/BeamNG.Earth/releases/download/v1.11.6-beta/BeamNG.Earth-1.11.6-beta.exe) | Start Steam, double-click it (if Windows warns: More info, then Run anyway), keep the console window open. |
+| Linux PC or Steam Deck (Desktop Mode) | [BeamNG.Earth-1.11.6-beta-x86_64.AppImage](https://github.com/TecnaGamer/BeamNG.Earth/releases/download/v1.11.6-beta/BeamNG.Earth-1.11.6-beta-x86_64.AppImage) | Start Steam, make it executable (`chmod +x`), run it. |
+| Hosting a BeamMP server | [BeamNG.Earth-BeamMP-Server-1.11.6-beta.zip](https://github.com/TecnaGamer/BeamNG.Earth/releases/download/v1.11.6-beta/BeamNG.Earth-BeamMP-Server-1.11.6-beta.zip) | Unzip into your server and add BeamMP's own server program from their releases. |
+
+Not sure? Windows: the `.exe`. Linux or Steam Deck: the `.AppImage`. Then in the game: Freeroam, pick the **BeamNG.Earth**
+level. Step by step: [Install and play](https://github.com/TecnaGamer/BeamNG.Earth#install-and-play).
+Help: [discord.gg/tgf](https://discord.gg/tgf) (#beamng-earth). All files: [the release page](https://github.com/TecnaGamer/BeamNG.Earth/releases/tag/v1.11.6-beta).
+
+Not re-run for this release: the game itself is unchanged from 1.11.5 beta apart from one internal check tool, so the 1.11.5 beta checks (BeamNG.drive 0.41.0 (0.41.0.0.332972): the game loaded the mod and tools/compat_check.py passed all 21 of its checks; driving not tested there yet; 0.40.6 last driven and tested with 1.11.4) are the latest we have.
+
+### Changed
+- Only an internal check tool changed (the one that plans a set of test places before a data update is switched on): it should now give the same answers on a first run as on a repeat run, so a fresh start should no longer report plans cut short. The game, your cached places and the data archive should be unaffected, so there should be no extra re-plan for this release; not tested in a game.
+
+### Known issues
+- The first visit to each place after updating from an earlier release should be slower than usual, once (see the 1.11.5 beta re-plan entry): in the US it may also download that place's lidar road heights again, up to about 50 MB a cell, and if a download fails the game should fall back to its estimate. Places you visit again afterwards should load as before.
+- Far terrain: old distant ground tiles may pile up while driving far and fast. After a move of the world origin (about once a mile at about 135 mph) the previous tiles stay drawn until the new ones replace them; most should clear within seconds of stopping. We could not measure a frame-time cost; no fix is planned for now. Please report slowdowns or memory growth on long drives.
+
+## 1.11.5 beta (2026-12-20)
+
+**TLDR: which file do I need?**
+
+| Your system | Download (direct) | Then |
+|---|---|---|
+| Windows PC | [BeamNG.Earth-1.11.5-beta.exe](https://github.com/TecnaGamer/BeamNG.Earth/releases/download/v1.11.5-beta/BeamNG.Earth-1.11.5-beta.exe) | Start Steam, double-click it (if Windows warns: More info, then Run anyway), keep the console window open. |
+| Linux PC or Steam Deck (Desktop Mode) | [BeamNG.Earth-1.11.5-beta-x86_64.AppImage](https://github.com/TecnaGamer/BeamNG.Earth/releases/download/v1.11.5-beta/BeamNG.Earth-1.11.5-beta-x86_64.AppImage) | Start Steam, make it executable (`chmod +x`), run it. |
+| Hosting a BeamMP server | [BeamNG.Earth-BeamMP-Server-1.11.5-beta.zip](https://github.com/TecnaGamer/BeamNG.Earth/releases/download/v1.11.5-beta/BeamNG.Earth-BeamMP-Server-1.11.5-beta.zip) | Unzip into your server and add BeamMP's own server program from their releases. |
+
+Not sure? Windows: the `.exe`. Linux or Steam Deck: the `.AppImage`. Then in the game: Freeroam, pick the **BeamNG.Earth**
+level. Step by step: [Install and play](https://github.com/TecnaGamer/BeamNG.Earth#install-and-play).
+Help: [discord.gg/tgf](https://discord.gg/tgf) (#beamng-earth). All files: [the release page](https://github.com/TecnaGamer/BeamNG.Earth/releases/tag/v1.11.5-beta).
+
+Checked on BeamNG.drive 0.41.0 (0.41.0.0.332972): the game loaded the mod and tools/compat_check.py passed all 21 of its checks; driving has not been tested there yet. 0.40.6 was last driven and tested with 1.11.4 (0.40.6.0.312033) and was not run again for this release.
+
+### Changed
+- The game should no longer use the shared road decision archive for anything you drive on: road plans and road facts should now be made on your computer. The archive itself stays switched on in the download settings, but this release takes nothing from it (a teleport may still download some archive data that then goes unused), so the only changes you should notice are the one-time re-plan and the BeamMP sharing restart below; not yet checked on a full first visit in a game.
+- Places you have visited before should be planned once more after this update (a one-time slower first visit to each place; in the US this may also download that place's lidar road heights again, up to about 50 MB a cell, and if a download fails the game should fall back to its estimate), because releases since 1.11.4 beta may have kept road plans, terrain and lidar road heights made with the shared road decision archive's answers. Everything saved before this release is ignored rather than deleted (a partly downloaded lidar measurement from an earlier release is left in place too) and should simply age out. Not yet checked on a full revisit in a game.
+- BeamMP plan sharing should start fresh with this release: players on earlier releases should plan locally rather than share with players on this one, and a server running the plan share helper should use this release's helper. With the default download settings you should still receive compatible plans that helpers share, but your game should not upload new ones.
+- Overture's 2026-12-16 release (schema 2.1.0) should now be accepted when the project's data switch names it (the game picks Overture's release from it at start, without an app update): only the order of the bbox fields changed in the parts we read. Until then, or if the switch cannot be read, the game should keep the release it used before (2026-11-18 by default). Not tested on a full first visit in a game.
+
+### Known issues
+- The first visit to each place after updating should be slower than usual, once (see the re-plan entry above): in the US it may also download that place's lidar road heights again, up to about 50 MB a cell, and if a download fails the game should fall back to its estimate. Places you visit again afterwards should load as before.
+- Far terrain: old distant ground tiles may pile up while driving far and fast. After a move of the world origin (about once a mile at about 135 mph) the previous tiles stay drawn until the new ones replace them; most should clear within seconds of stopping. We could not measure a frame-time cost; no fix is planned for now. Please report slowdowns or memory growth on long drives.
+- Three of our automated checks (the Lua tree-drawing garbage count, a 5 s far-tile timeout and a late far-ground terrain_ready in a long test drive) failed once each on a fully loaded test machine and passed on every rerun alone. We believe they are timing flakes in the checks, not game bugs; we have not seen either in a game.
 
 ## 1.11.4 beta (2026-12-16)
 

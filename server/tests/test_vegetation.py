@@ -311,6 +311,33 @@ class LatitudeTest(unittest.TestCase):
         self.assertAlmostEqual(veg._merc_k(-69.0), veg._merc_k(69.0), places=12)
 
 
+class PlantationTest(unittest.TestCase):
+    """New Zealand's mapped needle-leaved forests are pines."""
+
+    def groups(self, leaf_type):
+        import json
+        from unittest import mock
+        md = FakeMapData()
+        if leaf_type:
+            w, s, e, n = KEY.bounds()
+            f = Feats(3, [[(w, s), (e, s), (e, n), (w, n), (w, s)]], ["forest"])
+            f.attrs["tags"] = np.array([json.dumps({"leaf_type": leaf_type})], object)
+            md.cd.layers["land"] = f
+        # (New Zealand moved over the fake cell at Baltimore; its mix all broad-leaved, so a pine is the forest's)
+        with mock.patch.object(veg, "NZ_BOX", (39.0, -77.0, 40.0, -76.0)), \
+                mock.patch.object(veg, "NZ_MIX", ((1.0, 0.0, 0.0, 0.0),) * len(veg.NZ_MIX)), \
+                mock.patch.object(veg, "NZ_PLANTATION_PINE", 1.0):
+            it = veg.Vegetation(md, None).cell(KEY)
+        trees = it.take(it.kind == veg.KIND_TREE)
+        self.assertGreater(len(trees), 0)
+        return set(trees.group.tolist())
+
+    def test_needle_leaved_forest_is_pine(self):
+        self.assertEqual(self.groups("needleleaved"), {veg.G_NZ_PINE})
+        for other in ("broadleaved", None):
+            self.assertNotIn(veg.G_NZ_PINE, self.groups(other), other)
+
+
 class RegionalTest(unittest.TestCase):
     def g(self, group, h, lat, lon, lcls, u=0.9):
         return int(veg.regional(np.array([group]), np.array([h]), np.array([lat]), np.array([lon]),
@@ -456,12 +483,39 @@ class RegionalTest(unittest.TestCase):
         """2026-10-15: Douglas firs in Punjab's fields; the Sahara's bushes were the East's."""
         self.assertLess(float(veg._conifer_share(30.9, 75.8)), 0.1, "Punjab: hardly any conifers")
         self.assertLess(float(veg._conifer_share(-1.3, 36.8)), 0.05, "Nairobi")
-        self.assertGreaterEqual(float(veg._conifer_share(43.0, 12.0)), 0.3, "Italy's pines")
+        self.assertGreaterEqual(float(veg._regional_conifer_share(43.0, 12.0)), 0.3, "Italy's regional prior")
         self.assertGreaterEqual(float(veg._conifer_share(61.0, 10.0)), 0.6, "Norway")
-        self.assertEqual(float(veg._conifer_share(39.3, -76.6)), 0.2, "Maryland as before")
+        self.assertEqual(float(veg._regional_conifer_share(39.3, -76.6)), 0.2, "Maryland's regional prior")
+        self.assertLess(float(veg._conifer_share(39.3, -76.6)), 0.06, "local broadleaf woods")
         self.assertEqual(self.g(veg.G_SHRUB, 1, 22.3, -4.6, 60), veg.G_DESERT_SHRUB, "the Sahara")
         self.assertEqual(self.g(veg.G_ROCK, 1, -25.0, 133.0, 20), veg.G_DESERT_ROCK, "inner Australia")
         self.assertEqual(self.g(veg.G_SHRUB, 1, 52.0, 5.0, 20), veg.G_SHRUB, "Dutch shrubland: no desert")
+
+    def test_deciduous_woods_reduce_only_untyped_conifers(self):
+        from unittest import mock
+        import natural
+        lat = np.array([40., -40., 50., -50., 55., 55., 40.])
+        lon = np.full_like(lat, 60.)
+        with mock.patch.object(veg.leaftype, "evergreen_share", return_value=np.array([0, 0, .1, .1, .5, .9, np.nan])):
+            share = veg._conifer_share(lat, lon)
+        np.testing.assert_allclose(share, [.04, .04, .15, .15, .6, .6, .2])
+        code = np.array([natural.LEAF_NEEDLE, natural.LEAF_MIXED, natural.LEAF_BROAD, 0], np.uint8)
+        np.testing.assert_allclose(veg._leaf_share(code, share[:4]), [.9, .5, .1, .15])
+
+    def test_mapped_forest_changes_species_without_moving_trees(self):
+        from unittest import mock
+        key, md, dem = ElsewhereParityTest.place(LAT, LON)
+        regional, mapped = veg.Vegetation(md, None), veg.Vegetation(md, None)
+        regional.dem = mapped.dem = dem
+        with mock.patch.object(veg.leaftype, "evergreen_share", return_value=np.nan):
+            before = regional.cell(key)
+        after = mapped.cell(key)
+        for field in ("lon", "lat", "height", "radius", "rank", "yaw", "scale", "kind"):
+            np.testing.assert_array_equal(getattr(before, field), getattr(after, field), err_msg=field)
+        changed = before.group != after.group
+        self.assertTrue(changed.any())
+        self.assertTrue((before.group[changed] == veg.G_CONIFER).all())
+        self.assertTrue((after.group[changed] == veg.G_DECIDUOUS).all())
 
 
 class DilateTest(unittest.TestCase):
@@ -552,10 +606,12 @@ class FlatHelloTest(unittest.TestCase):
     """The connection builds its vegetation tiles flat only for a mod whose hello says it reads them (vegFlat)."""
 
     def run_hello(self, extra):
+        import staticmaps
         import test_server
         h = test_server.ServerHarness()
         h.setUp()
         try:
+            self.assertEqual(staticmaps.CACHE_DIR, h.server.cache_dir)
             asked = []
             h.server.build_veg_tile = lambda aid, tx, ty, flat=False: asked.append(flat)
             h.c.send(dict({"type": "hello", "protocol": 4, "format": h.MOD_FORMAT, "modVersion": "0.4.0"}, **extra))
@@ -652,6 +708,97 @@ class CellKeyTest(unittest.TestCase):
         self.assertEqual(self.path(), base)
         self.assertIsNone(veg.Vegetation(None, self.tmp.name)._path(KEY.x, KEY.y), "no map data identity: not kept")
 
+    def test_archive_namespace_keys_the_cells(self):
+        """tq557 iso-A (b, Codex r4 P1-2): the revisit namespace (decision archive on: ("dec", n); off on a cache that
+        had it: ("decseen", n)) in the cells' identity: a cell an archive-on run kept is not read by an archive-off
+        run, nor the other way; namespace () the folder and its key the same as before (no "ns" in the identity)."""
+        from unittest import mock
+        import revisit
+        built = []
+
+        def veg_at(ns):
+            v = veg.Vegetation(self.md(), self.tmp.name)
+
+            def build(x, y):
+                built.append(ns)
+                return veg.Items(*(np.full(1, float(len(built))) for _ in range(9)))
+            v._build = build
+            return v
+        paths = {}
+        for ns in ((), ("dec", 1), ("decseen", 1)):
+            with mock.patch.object(revisit, "namespace", lambda cache_dir=None, ns=ns: ns):
+                v = veg_at(ns)
+                self.assertEqual("ns" in v._ident(), bool(ns))
+                paths[ns] = v._path(KEY.x, KEY.y)
+                v._load(KEY.x, KEY.y)
+                self.assertTrue(os.path.exists(paths[ns]), "kept in its namespace")
+        self.assertEqual(len(set(paths.values())), 3, "one folder per namespace")
+        self.assertEqual(len(built), 3, "each namespace built its own (none read another's)")
+        for ns in ((), ("dec", 1), ("decseen", 1)):
+            with mock.patch.object(revisit, "namespace", lambda cache_dir=None, ns=ns: ns):
+                got = veg_at(ns)._load(KEY.x, KEY.y)
+            self.assertEqual(float(got.lon[0]), float(built.index(ns) + 1), "its own namespace's cell read back")
+        self.assertEqual(len(built), 3, "read, not built again")
+        with mock.patch.object(revisit, "namespace", lambda cache_dir=None: ()):
+            v = veg.Vegetation(self.md(), self.tmp.name)
+            import hashlib
+            import json
+            text = json.dumps(v._ident(), sort_keys=True, separators=(",", ":"), default=veg._plain)
+            self.assertEqual(paths[()], os.path.join(v.dir, hashlib.sha256(text.encode()).hexdigest()[:24],
+                                                     str(KEY.x), f"{KEY.y}.npz"), "namespace (): the folder of before")
+
+    # db446ba51's Vegetation._ident() / _folder() / _path() for CellKeyTest.md() with no BNE_* / BNGE_* variable set
+    # (run in a scratch worktree of db446ba51, tq557 iso-C, Codex r5 P3): an independent baseline, not computed by
+    # the code under test. A change here is a change of every archive-off player's vegetation cells: on purpose only.
+    BASE_446_IDENT = ('{"canopy":"v2-ml3","dem":null,"facts":[35,"measured2","de-roads-v4"],"layers":{"roads":10},'
+                      '"md":{"osmtags":"layercake","overture":"t","pipeline":1},"natural":"",'
+                      '"switches":"da39a3ee5e6b4b0d","urban":false,"widths":null}')
+    BASE_446_FOLDER = "1236904cf25d2336956796cf"
+    # tq557 iso-F (Codex r7 P1-2, "RE-PLAN ONCE"): the identity of before plus "iso": revisit.ISO_EPOCH (a release
+    # before may have masked a cell with the decision archive's road answers under the identity above).
+    # And the bundled leaf type map's own hash (PR #1781, with vegetation.VERSION 36: every cell is made again then).
+    FOREST = "ef16c485d6f6bfd4c919d28b5b9ce99ed05950769e98296ecd9c89c756ceaa0e"
+    ISO1_IDENT = ('{"canopy":"v2-ml3","dem":null,"facts":[35,"measured2","de-roads-v4"],"forest":["' + FOREST +
+                  '"],"iso":1,"layers":{"roads":10},'
+                  '"md":{"osmtags":"layercake","overture":"t","pipeline":1},"natural":"",'
+                  '"switches":"da39a3ee5e6b4b0d","urban":false,"widths":null}')
+    ISO1_FOLDER = "c887d3bb740cd146c3e5272f"
+
+    def test_default_identity_is_db446ba51s_salted(self):
+        """tq557 iso-C (Codex r5 P3): namespace () (archive off, a cache that never had it on): the cells' identity
+        bytes, folder and path are db446ba51's (the hard-coded baseline above) with tq557 iso-F's salt; a cell kept
+        in db446ba51's folder is not read (built again), and stays on disk."""
+        import json
+        from unittest import mock
+        import revisit
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("BNE_", "BNGE_"))}
+        with mock.patch.dict(os.environ, env, clear=True), \
+                mock.patch.object(revisit, "namespace", lambda cache_dir=None: ()):
+            revisit._switches.clear()
+            v = veg.Vegetation(self.md(), self.tmp.name)
+            text = json.dumps(v._ident(), sort_keys=True, separators=(",", ":"), default=veg._plain)
+            self.assertEqual(text, self.ISO1_IDENT)
+            self.assertEqual(json.loads(text), dict(json.loads(self.BASE_446_IDENT), iso=1, forest=[self.FOREST]))
+            self.assertEqual(v._folder(), self.ISO1_FOLDER)
+            self.assertEqual(v._path(KEY.x, KEY.y), os.path.join(self.tmp.name, "vegetation", "v36",
+                                                                 self.ISO1_FOLDER, str(KEY.x), f"{KEY.y}.npz"))
+            old = os.path.join(self.tmp.name, "vegetation", "v36", self.BASE_446_FOLDER, str(KEY.x), f"{KEY.y}.npz")
+            built = []
+
+            def build(x, y):
+                built.append((x, y))
+                return veg.Items(*(np.full(1, float(len(built))) for _ in range(9)))
+            v._build = build
+            v._load(KEY.x, KEY.y)
+            os.makedirs(os.path.dirname(old), exist_ok=True)
+            os.replace(v._path(KEY.x, KEY.y), old)          # (a cell where db446ba51 .. e65e78b81 kept it)
+            again = veg.Vegetation(self.md(), self.tmp.name)
+            again._build = build
+            again._load(KEY.x, KEY.y)
+            self.assertEqual(len(built), 2, "the cell of before not read: built again")
+            self.assertTrue(os.path.exists(old), "nothing deleted")
+        revisit._switches.clear()
+
     def test_live_verdicts_not_kept_and_bc_indexes_keyed(self):
         # (Codex r384-vegkey r3 P1: BNE_ROADSURF_NOW's live verdicts; LidarBC's indexes, a repaired one, the same key)
         from unittest import mock
@@ -683,6 +830,16 @@ class CellKeyTest(unittest.TestCase):
         self.assertTrue(w.ready(KEY))
         md.osmtags = "2026-12-07"
         self.assertFalse(w.ready(KEY))
+
+    def test_forest_map_changes_invalidate_warm_cells(self):
+        from unittest import mock
+        v = veg.Vegetation(self.md(), self.tmp.name)
+        v.cell(KEY)
+        self.assertTrue(v.ready(KEY))
+        self.assertGreaterEqual(veg.VERSION, 36)
+        with mock.patch.object(veg.leaftype, "forest_id", return_value=("different map",)):
+            self.assertFalse(v.ready(KEY))
+        self.assertTrue(v.ready(KEY))
 
     def short_md(self, layer):
         whole = self.md()
@@ -1446,8 +1603,15 @@ class ElsewhereParityTest(unittest.TestCase):
         cls.dev = _dev_vegetation()
         if cls.dev is None:
             raise unittest.SkipTest(f"no {PARITY_BASE} vegetation.py to compare with")
+        # Isolate NZ's rules against the original baseline where there is no forest-type coverage.
+        # The mapped case now deliberately changes the groups worldwide (RegionalTest).
+        from unittest import mock
+        no_forest = mock.patch.object(veg.leaftype, "evergreen_share", return_value=np.nan)
+        no_forest.start()
+        cls.addClassCleanup(no_forest.stop)
 
-    def place(self, lat, lon):
+    @classmethod
+    def place(cls, lat, lon):
         """A map-data stand-in at (lat, lon): a forest canopy of hashed crowns over mixed land cover, a road, a
         building; a DEM of rolling hills (rocks by slope, the palms' heights)."""
         key = mapcells.cell_of(lat, lon)
@@ -1461,7 +1625,7 @@ class ElsewhereParityTest(unittest.TestCase):
         for r, c, t in zip(rng.integers(0, 512, 160), rng.integers(0, 512, 160), rng.uniform(4, 25, 160)):
             h = np.maximum(h, t - 0.6 * np.hypot(yy - r, xx - c))
         chm = Raster(np.clip(h, 0, 254).astype(np.uint8), x0, y1, dx, nodata=255)
-        classes = self.CLASSES
+        classes = cls.CLASSES
 
         class Cover(Raster):
             def sample(self, lon, lat):
@@ -1672,7 +1836,7 @@ class NzLeafPriorTest(unittest.TestCase):
     def canopy(self, code):
         from unittest import mock
         import natural
-        key, md, dem = ElsewhereParityTest.place(ElsewhereParityTest, self.LAT, self.LON)
+        key, md, dem = ElsewhereParityTest.place(self.LAT, self.LON)
         v = veg.Vegetation(md, None)
         v.dem = dem
         with mock.patch.object(natural, "LEAF", True), mock.patch.object(
@@ -1691,7 +1855,7 @@ class NzLeafPriorTest(unittest.TestCase):
         class Forest(Raster):
             def sample(self, lon, lat):
                 return np.full(np.shape(lon), veg.WC["tree"], np.uint8)
-        key, md, _ = ElsewhereParityTest.place(ElsewhereParityTest, self.LAT, self.LON)
+        key, md, _ = ElsewhereParityTest.place(self.LAT, self.LON)
         chm = md.cd.layers["canopy"]
         n = 2000
         rng = np.random.default_rng(3)
